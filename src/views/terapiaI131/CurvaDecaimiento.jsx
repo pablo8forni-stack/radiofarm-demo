@@ -60,14 +60,21 @@ export function CurvaTeoricaSVG({ actividadInicial, diasHoy, actividadHoy, color
 // real: la actividad REAL restante (ya descontado lo extraído, vía
 // actividadRestante) suele caer por debajo de la curva teórica, y esa
 // diferencia es justamente lo que hay que ver.
-export function CurvaDecaimiento({ vial, volumenRestanteMl }) {
+// estadoAnulaciones (28/11, corrección de saldo): "verificando"/"error"
+// tapa el número de la leyenda (mismo criterio que el resto de VialDetalle.jsx,
+// único llamador de este wrapper -- PedidoSemanalI131.jsx usa CurvaTeoricaSVG
+// directo, sin esta leyenda, no le aplica). La curva en sí (SVG) sigue
+// dibujándose igual -- es sólo una referencia teórica, nunca el dato real.
+export function CurvaDecaimiento({ vial, volumenRestanteMl, estadoAnulaciones = "ok" }) {
   const diasHoy = diasTranscurridos(vial.fechaCalibracion);
   const actividadHoy = actividadRestante(vial, volumenRestanteMl);
   return (
     <div className="bg-white border border-gray-100 rounded-xl p-3">
       <CurvaTeoricaSVG actividadInicial={vial.actividadCalibrada} diasHoy={diasHoy} actividadHoy={actividadHoy} />
       <div className="text-xs text-gray-500 mt-2 text-center">
-        Hoy ({diasHoy.toFixed(1)} días): <span className="font-bold text-orange-600">{actividadHoy.toFixed(2)} mCi restantes</span> en {volumenRestanteMl.toFixed(1)} mL — la curva de referencia asume volumen intacto, sin descontar extracciones
+        {estadoAnulaciones === "error" ? <span className="text-red-600">No se pudo verificar qué extracciones están anuladas -- recargá la página.</span>
+          : estadoAnulaciones === "verificando" ? <span className="text-gray-400">Verificando el saldo real...</span>
+          : <>Hoy ({diasHoy.toFixed(1)} días): <span className="font-bold text-orange-600">{actividadHoy.toFixed(2)} mCi restantes</span> en {volumenRestanteMl.toFixed(1)} mL — la curva de referencia asume volumen intacto, sin descontar extracciones</>}
       </div>
     </div>
   );

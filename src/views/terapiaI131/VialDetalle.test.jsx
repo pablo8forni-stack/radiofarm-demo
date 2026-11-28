@@ -35,6 +35,11 @@ function propsBase(overrides = {}) {
   return {
     vial: vial(), estaDecaido: false, anulacionVial: null,
     todosLosViales: [], extracciones: [], extraccionesVinculadas: new Map(), anulaciones: new Map(),
+    // anulacionesCargadas default true (28/11, corrección de saldo) -- la
+    // mayoría de estos tests no está probando el estado de carga en sí,
+    // así que arrancan ya "listos" (ver describe dedicado más abajo para
+    // verificando/error).
+    anulacionesCargadas: true, anulacionesError: false,
     catalogo, usuario, esAdmin: false, onToast: vi.fn(), onVolver: vi.fn(), onAnular: vi.fn(),
     ...overrides,
   };
@@ -184,6 +189,63 @@ describe("VialDetalle -- selector de unidad de 'Actividad medida' (25/11)", () =
     await user.click(screen.getByRole("button", { name: "Guardar extracción" }));
     await waitFor(() => expect(mod.addActaI131Extraccion).toHaveBeenCalled());
     expect(mod.addActaI131Extraccion.mock.calls[0][0].actividadMedida).toBe(0.0883);
+  });
+});
+
+describe("VialDetalle -- corrección de saldo con anulaciones (28/11)", () => {
+  function extraccion(overrides = {}) {
+    return {
+      id: "ex1", fecha: new Date(), viales: [{ vialId: "v1", mlExtraidos: 2 }],
+      actividadMedida: 1, actividadCalculada: 1, usuarioNombre: "Técnica Test",
+      ...overrides,
+    };
+  }
+
+  test("volumen restante excluye una extracción anulada -- 10 - 2 (sólo la vigente), la de 3 mL anulada no cuenta", async () => {
+    const anulaciones = new Map([["ex-anulada", { motivo: "error de carga" }]]);
+    render(<VialDetalle {...propsBase({
+      extracciones: [extraccion({ id: "ex-vigente", viales: [{ vialId: "v1", mlExtraidos: 2 }] }), extraccion({ id: "ex-anulada", viales: [{ vialId: "v1", mlExtraidos: 3 }] })],
+      anulaciones,
+    })} />);
+    expect((await screen.findAllByText(/8\.0 mL/)).length).toBeGreaterThan(0);
+  });
+
+  test("la extracción anulada SIGUE mostrándose en la lista (ANULADO + motivo), pero no descuenta nada del saldo", async () => {
+    const anulaciones = new Map([["ex-anulada", { motivo: "error de carga" }]]);
+    render(<VialDetalle {...propsBase({
+      extracciones: [extraccion({ id: "ex-anulada", viales: [{ vialId: "v1", mlExtraidos: 3 }] })],
+      anulaciones,
+    })} />);
+    expect(await screen.findByText("ANULADO: error de carga")).toBeTruthy();
+    expect((await screen.findAllByText(/10\.0 mL/)).length).toBeGreaterThan(0); // volumenInicial completo, nada descontado
+  });
+
+  test("extracción combinada anulada -- tampoco descuenta del vial combinado al previsualizar una extracción nueva", async () => {
+    const user = userEvent.setup();
+    const anulaciones = new Map([["ex-combo-anulada", { motivo: "error de carga" }]]);
+    const v2 = vial({ id: "v2", lote: "I131-COMBO-B", volumenInicial: 5 });
+    render(<VialDetalle {...propsBase({
+      todosLosViales: [v2],
+      extracciones: [extraccion({ id: "ex-combo-anulada", viales: [{ vialId: "v1", mlExtraidos: 2 }, { vialId: "v2", mlExtraidos: 4 }] })],
+      anulaciones,
+    })} />);
+    await user.click(await screen.findByRole("button", { name: "+ Nueva extracción" }));
+    await user.type(labelInput("mL extraídos"), "1");
+    await user.click(screen.getByText("+ Agregar otro vial"));
+    await user.selectOptions(labelInput("Vial 2"), "v2");
+    await user.type(screen.getAllByText("mL extraídos", { selector: "label" })[1].nextElementSibling, "4.5"); // v2 tiene 5 mL, la anulada no debería contar como ya extraída
+
+    expect(screen.queryByText(/Pediste 4.5 mL pero el cálculo indica/)).toBeNull(); // sin excedeVolumen -- los 4 mL de la anulada no cuentan
+  });
+
+  test("mientras no cargaron las anulaciones -- 'Verificando...' en vez de un saldo sin confirmar", async () => {
+    render(<VialDetalle {...propsBase({ anulacionesCargadas: false })} />);
+    expect((await screen.findAllByText(/Verificando/)).length).toBeGreaterThan(0);
+  });
+
+  test("si falló el listener de anulaciones -- aviso de error, no un número inventado", async () => {
+    render(<VialDetalle {...propsBase({ anulacionesCargadas: false, anulacionesError: true })} />);
+    expect((await screen.findAllByText("Error")).length).toBeGreaterThan(0);
   });
 });
 

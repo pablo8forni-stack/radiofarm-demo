@@ -8,7 +8,12 @@ import { render, screen, cleanup, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { TabStockViales } from "./TabStockViales.jsx";
 
-afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  ENTREGAR_ANULACIONES = true;
+  FALLAR_ANULACIONES = false;
+});
 
 function listenerCon(cb, datos = []) {
   cb(datos);
@@ -16,12 +21,23 @@ function listenerCon(cb, datos = []) {
 }
 
 let vialesParaTest = [];
+let extraccionesParaTest = [];
+let anulacionesParaTest = [];
+// ENTREGAR_ANULACIONES/FALLAR_ANULACIONES (28/11, corrección de saldo):
+// mismo patrón ya usado en TabElucion.test.jsx para simular "el listener
+// todavía no trajo su primer snapshot" / "el listener falló".
+let ENTREGAR_ANULACIONES = true;
+let FALLAR_ANULACIONES = false;
 vi.mock("../../services/firestore/actas.js", () => ({
   listenActas: (tipo, cb) => listenerCon(cb, []),
   listenActasSinLimite: (tipo, cb) => { if (tipo === "i131_vial") return listenerCon(cb, vialesParaTest); return listenerCon(cb, []); },
-  listenActasDesdeFecha: (tipo, cb) => listenerCon(cb, []),
+  listenActasDesdeFecha: (tipo, cb) => listenerCon(cb, extraccionesParaTest),
   actasDesdeFecha: vi.fn(async () => []),
-  listenAnulacionesActas: (cb) => listenerCon(cb, []),
+  listenAnulacionesActas: (cb, _opts, onError) => {
+    if (FALLAR_ANULACIONES) { onError?.(); return () => {}; }
+    if (ENTREGAR_ANULACIONES) cb(anulacionesParaTest);
+    return () => {};
+  },
   addActaI131Vial: vi.fn(async () => {}),
   anularActaTransaction: vi.fn(async () => {}),
 }));
@@ -185,5 +201,78 @@ describe("TabStockViales -- paginación/listado completo (ajuste A)", () => {
 
     expect(spySinLimite).toHaveBeenCalledWith("i131_vial", expect.anything(), expect.objectContaining({ sedeId: "central" }));
     expect(spyLimitado.mock.calls.some(([tipo]) => tipo === "i131_vial")).toBe(false);
+  });
+});
+
+describe("TabStockViales -- corrección de saldo con anulaciones (28/11)", () => {
+  test("extracción vigente resta del saldo; extracción anulada no resta nada", async () => {
+    vialesParaTest = [vial({ id: "v1", lote: "I131-SALDO-1", volumenInicial: 10 })];
+    extraccionesParaTest = [
+      { id: "ex-vigente", viales: [{ vialId: "v1", mlExtraidos: 2 }] },
+      { id: "ex-anulada", viales: [{ vialId: "v1", mlExtraidos: 3 }] },
+    ];
+    anulacionesParaTest = [{ anulaId: "ex-anulada", motivo: "error de carga", sedeId: "central" }];
+    render(<TabStockViales catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} />);
+    expect((await screen.findAllByText(/8\.0 mL/)).length).toBeGreaterThan(0); // 10 - 2 (sólo la vigente)
+  });
+
+  test("ejemplo de Pablo: 1,0 mL anulada + recarga 0,1 mL -- descuenta sólo 0,1", async () => {
+    vialesParaTest = [vial({ id: "v1", lote: "I131-SALDO-2", volumenInicial: 10 })];
+    extraccionesParaTest = [
+      { id: "ex-mal-cargada", viales: [{ vialId: "v1", mlExtraidos: 1.0 }] },
+      { id: "ex-recarga", viales: [{ vialId: "v1", mlExtraidos: 0.1 }] },
+    ];
+    anulacionesParaTest = [{ anulaId: "ex-mal-cargada", motivo: "error de carga", sedeId: "central" }];
+    render(<TabStockViales catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} />);
+    expect((await screen.findAllByText(/9\.9 mL/)).length).toBeGreaterThan(0); // 10 - 0.1, no 10 - 1.1
+  });
+
+  test("extracción combinada de 2 viales anulada -- ninguno de los 2 la cuenta", async () => {
+    vialesParaTest = [
+      vial({ id: "v1", lote: "I131-COMBO-A", volumenInicial: 10 }),
+      vial({ id: "v2", lote: "I131-COMBO-B", volumenInicial: 5 }),
+    ];
+    extraccionesParaTest = [{ id: "ex-combo", viales: [{ vialId: "v1", mlExtraidos: 4 }, { vialId: "v2", mlExtraidos: 2 }] }];
+    anulacionesParaTest = [{ anulaId: "ex-combo", motivo: "error de carga", sedeId: "central" }];
+    render(<TabStockViales catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} />);
+    expect((await screen.findAllByText(/10\.0 mL/)).length).toBeGreaterThan(0); // v1 intacto
+    expect((await screen.findAllByText(/5\.0 mL/)).length).toBeGreaterThan(0); // v2 intacto
+  });
+
+  test("anulación de otro día igual excluye -- el Map no filtra por fecha", async () => {
+    vialesParaTest = [vial({ id: "v1", lote: "I131-SALDO-3", volumenInicial: 10 })];
+    extraccionesParaTest = [{ id: "ex-vieja", viales: [{ vialId: "v1", mlExtraidos: 4 }] }];
+    anulacionesParaTest = [{ anulaId: "ex-vieja", motivo: "corrección posterior", sedeId: "central", fecha: new Date("2026-11-20T10:00:00") }];
+    render(<TabStockViales catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} />);
+    expect((await screen.findAllByText(/10\.0 mL/)).length).toBeGreaterThan(0);
+  });
+
+  test("mientras el listener de anulaciones no entregó -- 'Verificando...' en vez de un saldo sin confirmar", async () => {
+    ENTREGAR_ANULACIONES = false;
+    vialesParaTest = [vial({ id: "v1", lote: "I131-SALDO-4", volumenInicial: 10 })];
+    render(<TabStockViales catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} />);
+    expect((await screen.findAllByText("Verificando...")).length).toBeGreaterThan(0);
+  });
+
+  test("si el listener de anulaciones falla -- aviso de error, no un saldo inventado", async () => {
+    FALLAR_ANULACIONES = true;
+    vialesParaTest = [vial({ id: "v1", lote: "I131-SALDO-5", volumenInicial: 10 })];
+    render(<TabStockViales catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} />);
+    expect((await screen.findAllByText("Error")).length).toBeGreaterThan(0);
+  });
+
+  test("cambiar de sede resetea el estado de carga de anulaciones -- no hereda el de la sede anterior", async () => {
+    const catalogo2 = { sedes: { ...catalogo.sedes, italiano: { nombre: "Hospital Italiano", short: "Italiano" } } };
+    vialesParaTest = [
+      vial({ id: "v1", lote: "I131-SALDO-6", sedeId: "central", volumenInicial: 10 }),
+      vial({ id: "v2", lote: "I131-SALDO-6B", sedeId: "italiano", volumenInicial: 10 }),
+    ];
+    const { rerender } = render(<TabStockViales catalogo={catalogo2} usuario={usuario} esAdmin={false} onToast={vi.fn()} />);
+    expect((await screen.findAllByText("I131-SALDO-6")).length).toBeGreaterThan(0); // ya cargado para "central"
+
+    ENTREGAR_ANULACIONES = false; // la sede nueva todavía no entregó su propio snapshot
+    rerender(<TabStockViales catalogo={catalogo2} usuario={{ ...usuario, sede: "italiano" }} esAdmin={false} onToast={vi.fn()} />);
+
+    expect((await screen.findAllByText("Verificando...")).length).toBeGreaterThan(0);
   });
 });

@@ -25,10 +25,23 @@ import { mCiATextoMicroCi, volumenTotalDilucion } from "../../helpers/unidadesI1
 // mL) -- toda la actividad pasa a la dilución, nada se pierde.
 const VACIO_VIAL = { lote: "", categoria: "terapeutico", fechaCalibracion: "", actividadCalibrada: "", volumenAlicuota: "", volumenDiluyente: "", fechaVencimiento: "", obs: "" };
 
+// Texto del remanente (28/11, corrección de saldo con anulaciones) -- hasta
+// que el listener de anulaciones de esta pantalla entregue su primer
+// snapshot, el remanente calculado podría estar de más (una extracción
+// anulada todavía contando) -- mejor mostrar "Verificando..." que un número
+// mal calculado sin aviso. Si el listener falló, un aviso explícito en vez
+// de inventar un número. El agrupamiento vigente/decaído en sí NO se
+// bloquea por esto (decisión de Pablo) -- sólo el NÚMERO mostrado.
+function textoRemanente(valor, estadoAnulaciones, formato) {
+  if (estadoAnulaciones === "error") return <span className="text-red-600" title="No se pudo verificar qué extracciones están anuladas -- recargá la página.">Error</span>;
+  if (estadoAnulaciones === "verificando") return <span className="text-gray-400">Verificando...</span>;
+  return formato(valor);
+}
+
 // Una fila por vial, compartida entre vigentes y el grupo plegado "Ver
 // anteriores" (9/11) -- sólo cambia el prop `decaido` (badge "Decaído" +
 // Vol. restante "—" si no se leyó dato real, ver TabStockViales#decaidos).
-function FilaVialDesktop({ v, anulacion, catalogo, onClick, decaido = false }) {
+function FilaVialDesktop({ v, anulacion, catalogo, onClick, decaido = false, estadoAnulaciones }) {
   const diasVenc = v.fechaVencimiento ? diasV(v.fechaVencimiento) : null;
   return (
     <tr className={`border-b border-gray-50 last:border-0 hover:bg-gray-50/30 cursor-pointer ${anulacion ? "opacity-50" : ""}`} onClick={onClick}>
@@ -44,8 +57,14 @@ function FilaVialDesktop({ v, anulacion, catalogo, onClick, decaido = false }) {
       <td className="px-3 py-2.5 text-xs text-gray-500">{fmtTs(v.fechaCalibracion)}</td>
       <td className="px-3 py-2.5 text-xs text-gray-700">{v.actividadCalibrada} mCi</td>
       <td className="px-3 py-2.5 text-xs text-gray-700">{v.volumenInicial} mL</td>
-      <td className="px-3 py-2.5 text-xs text-gray-700">{v._remanente.volumenRestante == null ? "—" : `${v._remanente.volumenRestante.toFixed(1)} mL`}</td>
-      <td className="px-3 py-2.5"><span className="font-bold text-blue-700 text-sm">{v._remanente.actividadRestante.toFixed(1)}</span><span className="text-xs text-gray-400 ml-1">mCi</span></td>
+      <td className="px-3 py-2.5 text-xs text-gray-700">
+        {textoRemanente(v._remanente.volumenRestante, estadoAnulaciones, (val) => (val == null ? "—" : `${val.toFixed(1)} mL`))}
+      </td>
+      <td className="px-3 py-2.5">
+        {textoRemanente(v._remanente.actividadRestante, estadoAnulaciones, (val) => (
+          <><span className="font-bold text-blue-700 text-sm">{val.toFixed(1)}</span><span className="text-xs text-gray-400 ml-1">mCi</span></>
+        ))}
+      </td>
       <td className="px-3 py-2.5 text-xs">
         {/* Sólo informativa (decisión de Pablo, 9/11) -- nunca determina
             "Decaído", nunca oculta ni deshabilita nada. */}
@@ -59,7 +78,7 @@ function FilaVialDesktop({ v, anulacion, catalogo, onClick, decaido = false }) {
   );
 }
 
-function FilaVialMobile({ v, anulacion, catalogo, onClick, decaido = false }) {
+function FilaVialMobile({ v, anulacion, catalogo, onClick, decaido = false, estadoAnulaciones }) {
   return (
     <button onClick={onClick} className={`w-full text-left p-4 flex flex-col gap-1.5 ${anulacion ? "opacity-50" : ""}`}>
       <div className="flex items-center justify-between gap-2">
@@ -72,8 +91,8 @@ function FilaVialMobile({ v, anulacion, catalogo, onClick, decaido = false }) {
       </div>
       <div className="text-xs text-gray-500">{catalogo.sedes[v.sedeId]?.short || "—"} · Calibrado {fmtTs(v.fechaCalibracion)}</div>
       <div className="text-xs text-gray-700">
-        Restante: <span className="font-bold text-blue-700">{v._remanente.actividadRestante.toFixed(1)} mCi</span>
-        {v._remanente.volumenRestante != null && <> en {v._remanente.volumenRestante.toFixed(1)} mL</>}
+        Restante: {textoRemanente(v._remanente.actividadRestante, estadoAnulaciones, (val) => <span className="font-bold text-blue-700">{val.toFixed(1)} mCi</span>)}
+        {estadoAnulaciones === "ok" && v._remanente.volumenRestante != null && <> en {v._remanente.volumenRestante.toFixed(1)} mL</>}
       </div>
       {anulacion && <div className="text-xs text-orange-500 font-semibold">ANULADO: {anulacion.motivo}</div>}
     </button>
@@ -89,6 +108,14 @@ function FilaVialMobile({ v, anulacion, catalogo, onClick, decaido = false }) {
 export function TabStockViales({ catalogo, usuario, esAdmin, onToast }) {
   const [viales, setViales] = useState([]);
   const [anulacionesRaw, setAnulacionesRaw] = useState([]);
+  // anulacionesCargadas/anulacionesError (28/11, corrección de saldo):
+  // mismo patrón que e7985c6 -- hasta que el listener entregue su primer
+  // snapshot, el remanente calculado podría estar de más (ver
+  // textoRemanente). Se resetean a false cada vez que cambia sedeEfectiva
+  // (mismo useEffect de abajo) -- auditar otra sede espera SU propio
+  // primer snapshot, no hereda el de la sede anterior.
+  const [anulacionesCargadas, setAnulacionesCargadas] = useState(false);
+  const [anulacionesError, setAnulacionesError] = useState(false);
   // Sólo para el índice inverso extraccionId -> acta de dosis (ver
   // extraccionesVinculadas más abajo) -- este vínculo se guarda en Libro 2
   // (TabPacientes.jsx), acá sólo se lee para mostrarlo del lado de Parte A.
@@ -120,7 +147,19 @@ export function TabStockViales({ catalogo, usuario, esAdmin, onToast }) {
   useEffect(() => { if (sedeEfectiva) return listenActas("i131_ablativa", setAblativaI131, { sedeId: sedeEfectiva }); }, [sedeEfectiva]);
   useEffect(() => { if (sedeEfectiva) return listenActas("i131_dosis", setDosisI131, { sedeId: sedeEfectiva }); }, [sedeEfectiva]);
   useEffect(() => { if (sedeEfectiva) return listenActas("i131_dosis_barrido", setDosisBarridoI131, { sedeId: sedeEfectiva }); }, [sedeEfectiva]);
-  useEffect(() => { if (sedeEfectiva) return listenAnulacionesActas(setAnulacionesRaw, { sedeId: sedeEfectiva }); }, [sedeEfectiva]);
+  useEffect(() => {
+    if (!sedeEfectiva) return undefined;
+    setAnulacionesCargadas(false); setAnulacionesError(false);
+    return listenAnulacionesActas(
+      (datos) => { setAnulacionesRaw(datos); setAnulacionesCargadas(true); },
+      { sedeId: sedeEfectiva },
+      () => setAnulacionesError(true)
+    );
+  }, [sedeEfectiva]);
+  // Para las 2 columnas de remanente (ver textoRemanente) y para
+  // VialDetalle (más abajo) -- "ok" sólo una vez que el listener de
+  // anulaciones de ESTA pantalla confirmó su primer snapshot.
+  const estadoAnulaciones = anulacionesError ? "error" : !anulacionesCargadas ? "verificando" : "ok";
 
   const anulaciones = useMemo(() => new Map(anulacionesRaw.map((a) => [a.anulaId, a])), [anulacionesRaw]);
   // Índice inverso extraccionId -> acta de dosis (Libro 2) -- el vínculo en
@@ -164,6 +203,19 @@ export function TabStockViales({ catalogo, usuario, esAdmin, onToast }) {
   // tiene que reflejarse sola. Acotada por TIEMPO, sin límite de cantidad --
   // inmune al bug de la ventana de 150 (ver reporte de la Fase 1).
   const extraccionesVigentes = useActasDesdeFecha("i131_extraccion", { sedeId: sedeEfectiva, desde: fechaMinimaVigentes });
+  // Corrección de saldo (28/11, Pablo): una extracción ANULADA es siempre un
+  // error de carga -- la dosis real salió por la recarga, no por la
+  // anulada, así que la anulada nunca debe descontar del saldo. Filtrado
+  // ACÁ (no en decaimientoI131.js, que no se toca) para que volumenExtraidoDe/
+  // estadoDecaimientoVial reciban la lista ya correcta sin cambiar su firma.
+  // extraccionesVigentes (SIN filtrar) sigue yendo tal cual a VialDetalle
+  // como prop `extracciones` -- esa pantalla necesita las anuladas también,
+  // para seguir mostrándolas tachadas en "Extracciones de este vial"
+  // (ver VialDetalle.jsx, que hace su propio filtrado para el cálculo).
+  const extraccionesVigentesNoAnuladas = useMemo(
+    () => extraccionesVigentes.filter((e) => !anulaciones.has(e.id)),
+    [extraccionesVigentes, anulaciones]
+  );
 
   // Paso 2: de los candidatos "vigentes por teórica", cuáles son REALMENTE
   // vigentes una vez descontadas las extracciones de verdad -- acá sí puede
@@ -183,11 +235,11 @@ export function TabStockViales({ catalogo, usuario, esAdmin, onToast }) {
         dec.push({ ...v, _remanente: { volumenRestante: null, actividadRestante: actividadTeorica(v.actividadCalibrada, dias), estaDecaido: true } });
         return;
       }
-      const remanente = estadoDecaimientoVial(v, extraccionesVigentes, ahora);
+      const remanente = estadoDecaimientoVial(v, extraccionesVigentesNoAnuladas, ahora);
       (remanente.estaDecaido ? dec : vig).push({ ...v, _remanente: remanente });
     });
     return { vigentes: vig, decaidos: dec };
-  }, [vialesPropios, extraccionesVigentes, ahora]);
+  }, [vialesPropios, extraccionesVigentesNoAnuladas, ahora]);
 
   function porCategoriaYOrden(lista, categoria) {
     return lista.filter((v) => !categoria || categoriaVial(v) === categoria)
@@ -280,6 +332,8 @@ export function TabStockViales({ catalogo, usuario, esAdmin, onToast }) {
           extracciones={extraccionesVigentes}
           extraccionesVinculadas={extraccionesVinculadas}
           anulaciones={anulaciones}
+          anulacionesCargadas={anulacionesCargadas}
+          anulacionesError={anulacionesError}
           catalogo={catalogo}
           usuario={usuario}
           esAdmin={esAdmin}
@@ -384,10 +438,10 @@ export function TabStockViales({ catalogo, usuario, esAdmin, onToast }) {
             </thead>
             <tbody>
               {vigentesFiltrados.map((v) => (
-                <FilaVialDesktop key={v.id} v={v} anulacion={anulaciones.get(v.id)} catalogo={catalogo} onClick={() => setVialSeleccionadoId(v.id)} />
+                <FilaVialDesktop key={v.id} v={v} anulacion={anulaciones.get(v.id)} catalogo={catalogo} onClick={() => setVialSeleccionadoId(v.id)} estadoAnulaciones={estadoAnulaciones} />
               ))}
               {mostrarAnteriores && decaidosFiltrados.map((v) => (
-                <FilaVialDesktop key={v.id} v={v} anulacion={anulaciones.get(v.id)} catalogo={catalogo} onClick={() => setVialSeleccionadoId(v.id)} decaido />
+                <FilaVialDesktop key={v.id} v={v} anulacion={anulaciones.get(v.id)} catalogo={catalogo} onClick={() => setVialSeleccionadoId(v.id)} decaido estadoAnulaciones={estadoAnulaciones} />
               ))}
             </tbody>
           </table>
@@ -395,10 +449,10 @@ export function TabStockViales({ catalogo, usuario, esAdmin, onToast }) {
         {/* Mobile: tarjeta por vial. */}
         <div className="md:hidden divide-y divide-gray-50">
           {vigentesFiltrados.map((v) => (
-            <FilaVialMobile key={v.id} v={v} anulacion={anulaciones.get(v.id)} catalogo={catalogo} onClick={() => setVialSeleccionadoId(v.id)} />
+            <FilaVialMobile key={v.id} v={v} anulacion={anulaciones.get(v.id)} catalogo={catalogo} onClick={() => setVialSeleccionadoId(v.id)} estadoAnulaciones={estadoAnulaciones} />
           ))}
           {mostrarAnteriores && decaidosFiltrados.map((v) => (
-            <FilaVialMobile key={v.id} v={v} anulacion={anulaciones.get(v.id)} catalogo={catalogo} onClick={() => setVialSeleccionadoId(v.id)} decaido />
+            <FilaVialMobile key={v.id} v={v} anulacion={anulaciones.get(v.id)} catalogo={catalogo} onClick={() => setVialSeleccionadoId(v.id)} decaido estadoAnulaciones={estadoAnulaciones} />
           ))}
         </div>
         {vigentesFiltrados.length === 0 && decaidosFiltrados.length === 0 && (

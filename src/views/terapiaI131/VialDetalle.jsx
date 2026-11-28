@@ -40,7 +40,14 @@ function detalleDilucion(v) {
 // llega filtrado a vigentes desde el padre -- un vial decaído nunca se
 // ofrece para combinar, pero la línea 0 (el vial actual) sigue siendo él
 // mismo sin importar si está en esa lista o no.
-export function VialDetalle({ vial, estaDecaido, anulacionVial, todosLosViales, extracciones, extraccionesVinculadas, anulaciones, catalogo, usuario, esAdmin, onToast, onVolver, onAnular }) {
+export function VialDetalle({ vial, estaDecaido, anulacionVial, todosLosViales, extracciones, extraccionesVinculadas, anulaciones, anulacionesCargadas, anulacionesError, catalogo, usuario, esAdmin, onToast, onVolver, onAnular }) {
+  // estadoAnulaciones (28/11, corrección de saldo) -- igual criterio que
+  // TabStockViales.jsx#estadoAnulaciones: "ok" sólo con el primer snapshot
+  // de anulaciones ya confirmado. Sólo tapa los NÚMEROS de saldo (Volumen
+  // restante/Actividad restante ahora mismo) y el aviso de excedeVolumen --
+  // el resto de la pantalla (combinar viales, tipear la extracción) sigue
+  // funcionando igual (decisión de Pablo).
+  const estadoAnulaciones = anulacionesError ? "error" : !anulacionesCargadas ? "verificando" : "ok";
   const [mostrarForm, setMostrarForm] = useState(false);
   const [lineas, setLineas] = useState([{ vialId: vial.id, ml: "" }]);
   // Selector de unidad (25/11, Pablo): el activímetro cambia de unidad según
@@ -78,6 +85,21 @@ export function VialDetalle({ vial, estaDecaido, anulacionVial, todosLosViales, 
   // ventana de vigentes, que a propósito puede no cubrir su fecha.
   const extraccionesDeEsteVial = estaDecaido ? extraccionesPropias : extracciones;
 
+  // Corrección de saldo (28/11, Pablo): una extracción ANULADA es siempre
+  // un error de carga -- nunca debe descontar del saldo (la dosis real
+  // salió por la recarga). extraccionesDeEsteVial (SIN filtrar) sigue
+  // usándose para MOSTRAR la lista completa más abajo (extraccionesDelVial
+  // tiene que seguir incluyendo las anuladas, tachadas) -- estas 2 versiones
+  // filtradas son SOLO para los cálculos de saldo/volumen disponible.
+  const extraccionesDeEsteVialVigentes = useMemo(
+    () => extraccionesDeEsteVial.filter((e) => !anulaciones.has(e.id)),
+    [extraccionesDeEsteVial, anulaciones]
+  );
+  const extraccionesPropVigentes = useMemo(
+    () => extracciones.filter((e) => !anulaciones.has(e.id)),
+    [extracciones, anulaciones]
+  );
+
   const extraccionesDelVial = useMemo(
     () => extraccionesDeEsteVial.filter((e) => (e.viales || []).some((p) => p.vialId === vial.id)),
     [extraccionesDeEsteVial, vial.id]
@@ -93,7 +115,7 @@ export function VialDetalle({ vial, estaDecaido, anulacionVial, todosLosViales, 
     [todosLosViales, vial]
   );
 
-  const volumenExtraido = volumenExtraidoDe(vial.id, extraccionesDeEsteVial);
+  const volumenExtraido = volumenExtraidoDe(vial.id, extraccionesDeEsteVialVigentes);
   const volumenRestante = Math.max(0, vial.volumenInicial - volumenExtraido);
   const dias = diasTranscurridos(vial.fechaCalibracion);
   const actRestante = actividadRestante(vial, volumenRestante);
@@ -135,11 +157,16 @@ export function VialDetalle({ vial, estaDecaido, anulacionVial, todosLosViales, 
     // Cada vial usa SU propia fuente de extracciones correcta: el actual
     // (línea 0) puede estar decaído y tener su propio historial completo
     // recién pedido; los combinados (líneas 1+) son siempre vigentes, ya
-    // cubiertos por la ventana compartida del padre.
-    const extraccionesDeV = v.id === vial.id ? extraccionesDeEsteVial : extracciones;
+    // cubiertos por la ventana compartida del padre. Ambas YA excluyen
+    // anuladas (ver extraccionesDeEsteVialVigentes/extraccionesPropVigentes).
+    const extraccionesDeV = v.id === vial.id ? extraccionesDeEsteVialVigentes : extraccionesPropVigentes;
     const volDisponible = Math.max(0, v.volumenInicial - volumenExtraidoDe(v.id, extraccionesDeV));
     const desglose = calcularDesglosePorVial(v, ml);
-    return { ...l, valido: true, vial: v, desglose, excedeVolumen: ml > volDisponible, volDisponible };
+    // excedeVolumen sólo se evalúa con estadoAnulaciones=="ok" -- mientras
+    // no se confirmó el primer snapshot de anulaciones, volDisponible
+    // podría estar de menos (una anulada todavía contando) y mostraría un
+    // aviso de "excede" falso. Mejor no avisar nada que avisar mal.
+    return { ...l, valido: true, vial: v, desglose, excedeVolumen: estadoAnulaciones === "ok" && ml > volDisponible, volDisponible };
   });
   const actividadCalculadaTotal = previaLineas.filter((l) => l.valido).reduce((s, l) => s + l.desglose.mCiCalculado, 0);
   const hayLineaValida = previaLineas.some((l) => l.valido);
@@ -206,7 +233,11 @@ export function VialDetalle({ vial, estaDecaido, anulacionVial, todosLosViales, 
           <div><div className="text-gray-400">Calibración</div><div className="font-semibold text-gray-700">{fmtTs(vial.fechaCalibracion)}</div></div>
           <div><div className="text-gray-400">Actividad calibrada</div><div className="font-semibold text-gray-700">{vial.actividadCalibrada} mCi</div></div>
           <div><div className="text-gray-400">Volumen inicial</div><div className="font-semibold text-gray-700">{vial.volumenInicial} mL{detalleDilucion(vial) && ` (${detalleDilucion(vial)})`}</div></div>
-          <div><div className="text-gray-400">Volumen restante</div><div className="font-semibold text-gray-700">{volumenRestante.toFixed(1)} mL</div></div>
+          <div><div className="text-gray-400">Volumen restante</div><div className="font-semibold text-gray-700">
+            {estadoAnulaciones === "error" ? <span className="text-red-600" title="No se pudo verificar qué extracciones están anuladas -- recargá la página.">Error</span>
+              : estadoAnulaciones === "verificando" ? <span className="text-gray-400">Verificando...</span>
+              : `${volumenRestante.toFixed(1)} mL`}
+          </div></div>
           {vial.fechaVencimiento && (
             <div><div className="text-gray-400">Vencimiento</div><div className="font-semibold text-gray-700">{fmtF(vial.fechaVencimiento)}</div></div>
           )}
@@ -219,13 +250,14 @@ export function VialDetalle({ vial, estaDecaido, anulacionVial, todosLosViales, 
           volumenInicialDetalle={detalleDilucion(vial)}
           fechaCalibracion={vial.fechaCalibracion}
           dias={dias}
-          filasExtra={[{ label: "Volumen restante", valor: `${volumenRestante.toFixed(1)} mL` }]}
+          filasExtra={[{ label: "Volumen restante", valor: estadoAnulaciones === "ok" ? `${volumenRestante.toFixed(1)} mL` : "Verificando..." }]}
           resultado={actRestante}
           unidadResultado="mCi"
+          resultadoTexto={estadoAnulaciones === "error" ? "Error" : estadoAnulaciones === "verificando" ? "Verificando..." : undefined}
         />
 
         <div className="mt-4">
-          <CurvaDecaimiento vial={vial} volumenRestanteMl={volumenRestante} />
+          <CurvaDecaimiento vial={vial} volumenRestanteMl={volumenRestante} estadoAnulaciones={estadoAnulaciones} />
         </div>
       </div>
 
