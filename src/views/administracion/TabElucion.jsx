@@ -35,6 +35,13 @@ export function TabElucion({ catalogo, usuario, esAdmin, onToast }) {
   // Guardar y se muestra "Cargando..." en vez de decidir con datos a medias.
   const [actasCargadas, setActasCargadas] = useState(false);
   const [anulacionesCargadas, setAnulacionesCargadas] = useState(false);
+  // CSV con anuladas (25/11, patrón de e7985c6): anulacionesError es
+  // INDEPENDIENTE de pedirDatos/timeoutVencido -- ese caso ya está cubierto
+  // por el timeout de 15s de arriba. Esto sólo bloquea el export (ver
+  // exportarCSV/descargarResultadoRango) para no bajar un CSV donde TODAS
+  // las filas dirían "Vigente" sin aviso si el listener de anulaciones
+  // nunca pudo conectar.
+  const [anulacionesError, setAnulacionesError] = useState(false);
   // Fallback por timeout (24/11): si a los TIMEOUT_LISTENERS_MS de abierto
   // el formulario los 2 listeners de arriba TODAVÍA no entregaron (corte de
   // red, permisos, etc. -- onSnapshot no tiene hoy ningún timeout ni
@@ -92,8 +99,12 @@ export function TabElucion({ catalogo, usuario, esAdmin, onToast }) {
   }, [sedeEfectiva]);
   useEffect(() => {
     if (!sedeEfectiva) return undefined;
-    setAnulacionesCargadas(false);
-    return listenAnulacionesActas((anulaciones) => { setAnulacionesRaw(anulaciones); setAnulacionesCargadas(true); }, { sedeId: sedeEfectiva });
+    setAnulacionesCargadas(false); setAnulacionesError(false);
+    return listenAnulacionesActas(
+      (anulaciones) => { setAnulacionesRaw(anulaciones); setAnulacionesCargadas(true); },
+      { sedeId: sedeEfectiva },
+      () => setAnulacionesError(true)
+    );
   }, [sedeEfectiva]);
 
   // Arma/retira el timeout de arriba. Depende de actasCargadas/
@@ -337,16 +348,30 @@ export function TabElucion({ catalogo, usuario, esAdmin, onToast }) {
 
   function filaCSV(a) {
     const d = a.fecha?.toDate ? a.fecha.toDate() : new Date(a.fecha);
+    // anulaciones (CSV con anuladas, 25/11) -- mismo Map que ya pinta
+    // "ANULADA" en pantalla/impreso (listenAnulacionesActas, sin filtro de
+    // fecha) -- cubre también el export por rango (descargarResultadoRango,
+    // reusa este mismo filaCSV) sin ninguna lectura nueva.
+    const anulacion = anulaciones.get(a.id);
     return [d.toLocaleDateString("es-AR"), fmtHora(a.fecha),
       a.sedeNombre, a.loteGenerador, a.actividadCalibrada ?? "—", a.actividadEluida, a.volumen, a.usuarioNombre, a.observacion || "—",
-      // 3 columnas nuevas al final (24/11) -- vacías (no "—") si no hay,
+      // 3 columnas del generador (24/11) -- vacías (no "—") si no hay,
       // fechas SIN pasar por new Date (fmtF corta el string, ver arriba).
-      a.fechaCalibracion ? fmtF(a.fechaCalibracion) : "", a.fechaVencimiento ? fmtF(a.fechaVencimiento) : "", a.numeroGenerador || ""];
+      a.fechaCalibracion ? fmtF(a.fechaCalibracion) : "", a.fechaVencimiento ? fmtF(a.fechaVencimiento) : "", a.numeroGenerador || "",
+      // 3 columnas de anulación (25/11, patrón de e7985c6) -- SIN "Tipo de
+      // anulación" ni "Reemplaza": elución no tiene pacienteFicha, esos dos
+      // campos no aplican (ver tipoAnulacion.js). "" (no "—" ni 0) en
+      // "Actividad eluida (vigente)" para que SUM() de Excel la ignore sola.
+      anulacion ? "Anulada" : "Vigente",
+      anulacion ? (anulacion.motivo || "") : "",
+      anulacion ? "" : a.actividadEluida,
+    ];
   }
 
   function descargarCSV(lista, nombreArchivo) {
     const filas = [
-      ["Fecha", "Hora", "Sede", "Lote/Serie generador", "Actividad calibrada (mCi)", "Actividad eluida (mCi)", "Volumen (ml)", "Técnico", "Observación", "Fecha calibración", "Fecha vencimiento", "N° generador"],
+      ["Fecha", "Hora", "Sede", "Lote/Serie generador", "Actividad calibrada (mCi)", "Actividad eluida (mCi)", "Volumen (ml)", "Técnico", "Observación", "Fecha calibración", "Fecha vencimiento", "N° generador",
+       "Estado", "Motivo de anulación", "Actividad eluida (vigente)"],
       ...lista.map(filaCSV),
     ];
     const csv = filas.map((r) => r.map((x) => String(x).replace(/[\t\r\n]/g, " ")).join("\t")).join("\r\n");
@@ -358,7 +383,13 @@ export function TabElucion({ catalogo, usuario, esAdmin, onToast }) {
   // era `libro3_elucion_${filtroFecha || hoy()}.csv`: sin sede, y el
   // `|| hoy()` nunca se usaba en la práctica porque este botón sólo existe
   // con filtroFecha ya puesto (ver el `{filtroFecha ? (...` más abajo).
+  // Mismo freno que el disabled del botón (más abajo) -- ver comentario
+  // largo equivalente en TabPacientes.jsx#exportarCSV (e7985c6): sin esto,
+  // un CSV exportado antes del primer snapshot de anulaciones (o con el
+  // listener caído) mostraría TODAS las filas como "Vigente" sin aviso.
   function exportarCSV() {
+    if (anulacionesError) { onToast("No se pudo verificar qué actas están anuladas -- no se exportó el CSV. Recargá la página e intentá de nuevo.", "error"); return; }
+    if (!anulacionesCargadas) return;
     descargarCSV(actas, nombreArchivoLibro({ libro: "libro3", extension: "csv", periodo: filtroFecha, sedeShort: catalogo.sedes[sedeEfectiva]?.short }));
     onToast("Libro 3 exportado");
   }
@@ -385,6 +416,8 @@ export function TabElucion({ catalogo, usuario, esAdmin, onToast }) {
 
   function descargarResultadoRango() {
     if (!resultadoRango?.length) return;
+    if (anulacionesError) { onToast("No se pudo verificar qué actas están anuladas -- no se exportó el CSV. Recargá la página e intentá de nuevo.", "error"); return; }
+    if (!anulacionesCargadas) return;
     descargarCSV(resultadoRango, nombreArchivoLibro({ libro: "libro3", extension: "csv", periodo: `${rangoDesde}_a_${rangoHasta}`, sedeShort: catalogo.sedes[sedeEfectiva]?.short }));
     onToast(`Libro 3 exportado: ${resultadoRango.length} registro${resultadoRango.length !== 1 ? "s" : ""}`);
   }
@@ -423,7 +456,13 @@ export function TabElucion({ catalogo, usuario, esAdmin, onToast }) {
         <div className="flex flex-col gap-2 md:flex-row md:items-center">
           {filtroFecha ? (
             actas.length > 0 && (
-              <Btn size="sm" variant="outline" onClick={exportarCSV} className="order-2 md:order-none">↓ CSV</Btn>
+              <Btn
+                size="sm" variant="outline" onClick={exportarCSV} className="order-2 md:order-none"
+                disabled={!anulacionesCargadas || anulacionesError}
+                title={anulacionesError ? "No se pudo verificar qué actas están anuladas -- recargá la página." : !anulacionesCargadas ? "Verificando qué actas están anuladas..." : undefined}
+              >
+                {anulacionesError ? "↓ CSV (error)" : !anulacionesCargadas ? "↓ CSV (verificando...)" : "↓ CSV"}
+              </Btn>
             )
           ) : (
             <>
@@ -455,7 +494,13 @@ export function TabElucion({ catalogo, usuario, esAdmin, onToast }) {
         resultadoRango.length > 0 ? (
           <div className="flex flex-col sm:flex-row sm:items-center gap-2 bg-blue-50 border border-blue-100 text-blue-700 text-xs rounded-xl px-3 py-2">
             <span>Se encontraron {resultadoRango.length} registro{resultadoRango.length !== 1 ? "s" : ""} entre {fmtF(rangoDesde)} y {fmtF(rangoHasta)}.</span>
-            <Btn size="sm" variant="outline" onClick={descargarResultadoRango} className="sm:ml-auto">↓ Descargar CSV</Btn>
+            <Btn
+              size="sm" variant="outline" onClick={descargarResultadoRango} className="sm:ml-auto"
+              disabled={!anulacionesCargadas || anulacionesError}
+              title={anulacionesError ? "No se pudo verificar qué actas están anuladas -- recargá la página." : !anulacionesCargadas ? "Verificando qué actas están anuladas..." : undefined}
+            >
+              {anulacionesError ? "↓ Descargar CSV (error)" : !anulacionesCargadas ? "↓ Descargar CSV (verificando...)" : "↓ Descargar CSV"}
+            </Btn>
           </div>
         ) : (
           <div className="bg-gray-50 border border-gray-200 text-gray-500 text-xs rounded-xl px-3 py-2">

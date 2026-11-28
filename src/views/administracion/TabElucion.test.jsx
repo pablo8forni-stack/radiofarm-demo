@@ -3,11 +3,20 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import { TabElucion } from "./TabElucion.jsx";
 
+// descargarArchivo real usa Blob/URL.createObjectURL/<a>.click() -- mockeado
+// para poder inspeccionar el CSV generado (mismo patrón que
+// TabPacientes.test.jsx, CSV con anuladas, e7985c6).
+vi.mock("../../helpers/descargarArchivo.js", () => ({ descargarArchivo: vi.fn() }));
+
 let ACTAS = [];
 let ANULACIONES = [];
 let MARCADOR_EXISTE = false;
 let ENTREGAR_ACTAS = true; // false simula "el listener todavía no trajo su primer snapshot"
 let ENTREGAR_ANULACIONES = true;
+// FALLAR_ANULACIONES (CSV con anuladas, 25/11): simula que el listener de
+// anulaciones nunca pudo conectar -- dispara el 3er argumento (onError) en
+// vez de entregar datos.
+let FALLAR_ANULACIONES = false;
 // Guarda el callback de listenActas aunque ENTREGAR_ACTAS esté en false --
 // para el test de timeout que necesita simular una entrega TARDÍA (el
 // listener responde recién después de que ya venció el timeout de 15s).
@@ -15,7 +24,11 @@ let callbackActas = null;
 
 vi.mock("../../services/firestore/actas.js", () => ({
   listenActas: (_tipo, cb) => { callbackActas = cb; if (ENTREGAR_ACTAS) cb(ACTAS); return () => {}; },
-  listenAnulacionesActas: (cb) => { if (ENTREGAR_ANULACIONES) cb(ANULACIONES); return () => {}; },
+  listenAnulacionesActas: (cb, _opts, onError) => {
+    if (FALLAR_ANULACIONES) { onError?.(); return () => {}; }
+    if (ENTREGAR_ANULACIONES) cb(ANULACIONES);
+    return () => {};
+  },
   loteGeneradorYaRegistrado: vi.fn(async () => MARCADOR_EXISTE),
   addActaElucion: vi.fn(async () => {}),
   actasPorRango: vi.fn(async () => []),
@@ -29,6 +42,7 @@ afterEach(() => {
   MARCADOR_EXISTE = false;
   ENTREGAR_ACTAS = true;
   ENTREGAR_ANULACIONES = true;
+  FALLAR_ANULACIONES = false;
   callbackActas = null;
   vi.clearAllMocks();
   vi.useRealTimers();
@@ -269,5 +283,97 @@ describe("TabElucion -- timeout de los listeners (24/11)", () => {
 
     await act(async () => { await vi.advanceTimersByTimeAsync(15000); });
     expect(screen.queryByText(/No se pudo verificar el historial de este lote/)).toBeNull();
+  });
+});
+
+describe("TabElucion -- CSV con anuladas (25/11, patrón de e7985c6)", () => {
+  function columnas(contenido, indiceFila = 0) {
+    const [header, ...filas] = contenido.split("\r\n");
+    return { columnasHeader: header.split("\t"), columnasFila: filas[indiceFila].split("\t") };
+  }
+  function porHeader(columnasHeader, columnasFila, nombre) {
+    return columnasFila[columnasHeader.indexOf(nombre)];
+  }
+
+  test("header termina en Estado / Motivo de anulación / Actividad eluida (vigente) -- SIN Tipo de anulación ni Reemplaza", async () => {
+    const user = userEvent.setup();
+    ACTAS = [actaElucion()];
+    render(<TabElucion catalogo={CATALOGO} usuario={USUARIO} esAdmin={false} onToast={vi.fn()} />);
+    const { descargarArchivo } = await import("../../helpers/descargarArchivo.js");
+    await user.click(await screen.findByRole("button", { name: "↓ CSV" }));
+    const { columnasHeader } = columnas(descargarArchivo.mock.calls[0][0]);
+    expect(columnasHeader.slice(-3)).toEqual(["Estado", "Motivo de anulación", "Actividad eluida (vigente)"]);
+  });
+
+  test("fila vigente: Estado=Vigente, Motivo vacío, Actividad eluida (vigente) = actividad real", async () => {
+    const user = userEvent.setup();
+    ACTAS = [actaElucion({ id: "e1", actividadEluida: 740 })];
+    render(<TabElucion catalogo={CATALOGO} usuario={USUARIO} esAdmin={false} onToast={vi.fn()} />);
+    const { descargarArchivo } = await import("../../helpers/descargarArchivo.js");
+    await user.click(await screen.findByRole("button", { name: "↓ CSV" }));
+    const { columnasHeader, columnasFila } = columnas(descargarArchivo.mock.calls[0][0]);
+    expect(porHeader(columnasHeader, columnasFila, "Estado")).toBe("Vigente");
+    expect(porHeader(columnasHeader, columnasFila, "Motivo de anulación")).toBe("");
+    expect(porHeader(columnasHeader, columnasFila, "Actividad eluida (vigente)")).toBe("740");
+  });
+
+  test("fila anulada: Estado=Anulada, Motivo con el motivo real, Actividad eluida (vigente) vacío", async () => {
+    const user = userEvent.setup();
+    ACTAS = [actaElucion({ id: "e1", actividadEluida: 740 })];
+    ANULACIONES = [{ anulaId: "e1", motivo: "error de carga", sedeId: "central" }];
+    render(<TabElucion catalogo={CATALOGO} usuario={USUARIO} esAdmin={false} onToast={vi.fn()} />);
+    const { descargarArchivo } = await import("../../helpers/descargarArchivo.js");
+    await user.click(await screen.findByRole("button", { name: "↓ CSV" }));
+    const { columnasHeader, columnasFila } = columnas(descargarArchivo.mock.calls[0][0]);
+    expect(porHeader(columnasHeader, columnasFila, "Estado")).toBe("Anulada");
+    expect(porHeader(columnasHeader, columnasFila, "Motivo de anulación")).toBe("error de carga");
+    expect(porHeader(columnasHeader, columnasFila, "Actividad eluida (vigente)")).toBe("");
+  });
+
+  test("export por rango: una anulación POSTERIOR al rango sigue marcando 'Anulada'", async () => {
+    const user = userEvent.setup();
+    const mod = await import("../../services/firestore/actas.js");
+    const actaVieja = actaElucion({ id: "e-vieja", actividadEluida: 500, fecha: { toDate: () => new Date("2026-10-01T10:00:00") } });
+    mod.actasPorRango.mockResolvedValue([actaVieja]);
+    ANULACIONES = [{ anulaId: "e-vieja", motivo: "corrección posterior", sedeId: "central" }];
+    render(<TabElucion catalogo={CATALOGO} usuario={USUARIO} esAdmin={false} onToast={vi.fn()} />);
+
+    await user.click(await screen.findByRole("button", { name: "Ver todos" }));
+    await user.type(labelInput("Desde"), "2026-10-01");
+    await user.type(labelInput("Hasta"), "2026-10-01");
+    await user.click(screen.getByRole("button", { name: "Buscar" }));
+
+    const { descargarArchivo } = await import("../../helpers/descargarArchivo.js");
+    await user.click(await screen.findByRole("button", { name: "↓ Descargar CSV" }));
+    const { columnasHeader, columnasFila } = columnas(descargarArchivo.mock.calls[0][0]);
+    expect(porHeader(columnasHeader, columnasFila, "Estado")).toBe("Anulada");
+  });
+
+  test("botón de CSV deshabilitado con '(verificando...)' antes del primer snapshot de anulaciones", async () => {
+    ENTREGAR_ANULACIONES = false;
+    ACTAS = [actaElucion()];
+    render(<TabElucion catalogo={CATALOGO} usuario={USUARIO} esAdmin={false} onToast={vi.fn()} />);
+    const boton = await screen.findByRole("button", { name: "↓ CSV (verificando...)" });
+    expect(boton.disabled).toBe(true);
+  });
+
+  test("botón de CSV con '(error)' y deshabilitado si el listener de anulaciones falla", async () => {
+    FALLAR_ANULACIONES = true;
+    ACTAS = [actaElucion()];
+    render(<TabElucion catalogo={CATALOGO} usuario={USUARIO} esAdmin={false} onToast={vi.fn()} />);
+    const boton = await screen.findByRole("button", { name: "↓ CSV (error)" });
+    expect(boton.disabled).toBe(true);
+  });
+
+  test("cambiar de sede resetea anulacionesCargadas -- la sede nueva vuelve a 'verificando', no hereda la anterior", async () => {
+    const CATALOGO_2 = { sedes: { central: { nombre: "FUESMEN Central", short: "Central", eluye: true }, italiano: { nombre: "Hospital Italiano", short: "Italiano", eluye: true } } };
+    ACTAS = [actaElucion({ id: "e1", sedeId: "central" }), actaElucion({ id: "e2", sedeId: "italiano", sedeNombre: "Hospital Italiano" })];
+    const { rerender } = render(<TabElucion catalogo={CATALOGO_2} usuario={USUARIO} esAdmin={false} onToast={vi.fn()} />);
+    expect(await screen.findByRole("button", { name: "↓ CSV" })).toBeTruthy(); // ya cargado para "central"
+
+    ENTREGAR_ANULACIONES = false; // la sede nueva todavía no entregó su propio snapshot
+    rerender(<TabElucion catalogo={CATALOGO_2} usuario={{ ...USUARIO, sede: "italiano" }} esAdmin={false} onToast={vi.fn()} />);
+
+    expect(await screen.findByRole("button", { name: "↓ CSV (verificando...)" })).toBeTruthy();
   });
 });
