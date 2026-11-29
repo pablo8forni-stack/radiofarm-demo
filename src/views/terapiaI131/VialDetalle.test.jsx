@@ -276,3 +276,364 @@ describe("VialDetalle -- aviso de posible error de unidad (~1000x) (25/11)", () 
     expect(screen.queryByText(/Parece un error de unidad/)).toBeNull();
   });
 });
+
+// Stock madre/hijo (Etapa 3b-1) -- renombres detrás de flagOn (default
+// false, ver firma del componente) y la rama de cápsula, que NO depende
+// de flagOn (guarda de correctness, no de visibilidad de feature -- ver
+// comentario largo en VialDetalle.jsx antes del early return).
+describe("VialDetalle -- stock madre/hijo: renombres detrás de flagOn (bandera apagada = igual que antes)", () => {
+  test("flagOn=false (default) -- labels de siempre", async () => {
+    render(<VialDetalle {...propsBase()} />);
+    expect(await screen.findByText("← Volver a viales")).toBeTruthy();
+    expect(screen.queryByText("← Volver a stock")).toBeNull();
+  });
+
+  test("flagOn=true -- labels renombrados", async () => {
+    render(<VialDetalle {...propsBase({ flagOn: true })} />);
+    expect(await screen.findByText("← Volver a stock")).toBeTruthy();
+    expect(screen.queryByText("← Volver a viales")).toBeNull();
+  });
+
+  test("flagOn=true, admin -- botón 'Anular stock' (no 'Anular vial')", async () => {
+    render(<VialDetalle {...propsBase({ flagOn: true, esAdmin: true })} />);
+    expect(await screen.findByText("Anular stock")).toBeTruthy();
+  });
+
+  test("categoría oculta cuando el vial tiene 'forma', con la bandera prendida", async () => {
+    render(<VialDetalle {...propsBase({ flagOn: true, vial: vial({ forma: "solucion" }) })} />);
+    await screen.findByText("I131-LOTE-1");
+    expect(screen.queryByText("Terapéutico")).toBeNull();
+    expect(screen.queryByText("Legado")).toBeNull();
+  });
+
+  test("categoría + badge 'Legado' cuando el vial NO tiene 'forma', con la bandera prendida", async () => {
+    render(<VialDetalle {...propsBase({ flagOn: true, vial: vial() })} />); // vial() no manda forma
+    expect(await screen.findByText("Legado")).toBeTruthy();
+    expect(screen.getByText("Terapéutico")).toBeTruthy();
+  });
+
+  test("con la bandera apagada, categoría SIEMPRE visible aunque el vial tenga 'forma' -- nunca 'Legado'", async () => {
+    render(<VialDetalle {...propsBase({ vial: vial({ forma: "solucion" }) })} />); // flagOn default false
+    expect(await screen.findByText("Terapéutico")).toBeTruthy();
+    expect(screen.queryByText("Legado")).toBeNull();
+  });
+});
+
+describe("VialDetalle -- cápsula: SÓLO identificación + estado binario (Etapa 3b-1)", () => {
+  function capsula(overrides = {}) {
+    return vial({ id: "c1", lote: "I131-CAPSULA-1", forma: "capsula", actividadCalibrada: 100, proveedor: "Lab", volumenInicial: undefined, ...overrides });
+  }
+
+  test("sin ningún uso -- 'Disponible', sin form de extracción, sin Combinar viales, sin curva", async () => {
+    render(<VialDetalle {...propsBase({ vial: capsula(), extracciones: [] })} />);
+    expect(await screen.findByText("Disponible")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "+ Nueva extracción" })).toBeNull();
+    expect(screen.queryByText(/Combinar/)).toBeNull();
+    expect(screen.queryByRole("img", { name: "Curva de decaimiento" })).toBeNull();
+    expect(screen.queryByText(/NaN/)).toBeNull();
+  });
+
+  test("con un uso activo (usoCapsulaDe, no anulado) -- 'Usada'", async () => {
+    const extracciones = [{ id: "uso-1", usoCapsulaDe: "c1", viales: [{ vialId: "c1" }] }];
+    render(<VialDetalle {...propsBase({ vial: capsula(), extracciones })} />);
+    expect(await screen.findByText("Usada")).toBeTruthy();
+  });
+
+  test("con el uso ANULADO -- vuelve a 'Disponible'", async () => {
+    const extracciones = [{ id: "uso-1", usoCapsulaDe: "c1", viales: [{ vialId: "c1" }] }];
+    const anulaciones = new Map([["uso-1", { motivo: "corrección" }]]);
+    render(<VialDetalle {...propsBase({ vial: capsula(), extracciones, anulaciones })} />);
+    expect(await screen.findByText("Disponible")).toBeTruthy();
+  });
+
+  test("muestra lote, proveedor, actividad calibrada y fecha de calibración", async () => {
+    render(<VialDetalle {...propsBase({ vial: capsula({ fechaCalibracion: new Date("2026-11-09T12:00:00") }) })} />);
+    expect(await screen.findByText("I131-CAPSULA-1")).toBeTruthy();
+    expect(screen.getByText("Lab")).toBeTruthy();
+    expect(screen.getByText("100 mCi")).toBeTruthy();
+  });
+
+  test("botón 'Anular' se comporta IGUAL que en un vial de hoy (esAdmin && sin anulación propia, sin bloqueo nuevo)", async () => {
+    const { rerender } = render(<VialDetalle {...propsBase({ vial: capsula(), esAdmin: false })} />);
+    await screen.findByText("I131-CAPSULA-1");
+    expect(screen.queryByText(/^Anular/)).toBeNull();
+    rerender(<VialDetalle {...propsBase({ vial: capsula(), esAdmin: true })} />);
+    expect(await screen.findByText("Anular vial")).toBeTruthy(); // flagOn default false acá
+  });
+
+  test("click en 'Anular' llama a onAnular(vial) -- mismo callback que dispara el modal del padre (ModalAnularActa/anularActaTransaction, sin branch especial para cápsula)", async () => {
+    const user = userEvent.setup();
+    const onAnular = vi.fn();
+    render(<VialDetalle {...propsBase({ vial: capsula(), esAdmin: true, onAnular })} />);
+    await user.click(await screen.findByText("Anular vial"));
+    expect(onAnular).toHaveBeenCalledWith(capsula());
+  });
+
+  test("ya anulada -- botón 'Anular' desaparece, se muestra el motivo (igual que un vial normal)", async () => {
+    render(<VialDetalle {...propsBase({ vial: capsula(), esAdmin: true, anulacionVial: { motivo: "Error de carga" } })} />);
+    await screen.findByText("I131-CAPSULA-1");
+    expect(screen.queryByText("Anular vial")).toBeNull();
+    expect(screen.getByText(/ANULADO: Error de carga/)).toBeTruthy();
+  });
+
+  test("con la bandera prendida -- botón dice 'Anular stock', mismo onAnular", async () => {
+    const user = userEvent.setup();
+    const onAnular = vi.fn();
+    render(<VialDetalle {...propsBase({ vial: capsula(), esAdmin: true, flagOn: true, onAnular })} />);
+    await user.click(await screen.findByText("Anular stock"));
+    expect(onAnular).toHaveBeenCalledWith(capsula());
+  });
+
+  test("excluida de 'Combinar viales' -- vialesParaCombinar nunca ofrece una cápsula", async () => {
+    // Prueba indirecta: si una cápsula estuviera en todosLosViales y SE
+    // ofreciera para combinar, el <Sel> de "Vial 2" (al agregar otra
+    // línea) tendría una <option> con su lote -- un vial NORMAL de la
+    // misma categoría sí debe seguir ofreciéndose, para no romper nada.
+    const otraCapsula = capsula({ id: "c2", lote: "I131-CAPSULA-2" });
+    const otroVialNormal = vial({ id: "v2", lote: "I131-NORMAL-2", categoria: "terapeutico" });
+    const user = userEvent.setup();
+    render(<VialDetalle {...propsBase({ todosLosViales: [otraCapsula, otroVialNormal] })} />);
+    await user.click(await screen.findByRole("button", { name: "+ Nueva extracción" }));
+    await user.click(screen.getByText("+ Agregar otro vial"));
+    const selectVial2 = screen.getAllByRole("combobox").find((s) => s.closest("div")?.textContent?.includes("Vial 2"));
+    expect(selectVial2.innerHTML).not.toContain("I131-CAPSULA-2");
+    expect(selectVial2.innerHTML).toContain("I131-NORMAL-2");
+  });
+});
+
+// D9 (Etapa 3b-2a, bloqueo solo-cliente, detrás de flagOn): "hijo activo" =
+// vial con madreId == este vial y sin anulación. Sólo aplica si ESTE vial
+// es un madre 'solucion' (sin madreId propio).
+describe("VialDetalle -- D9: no anular un stock madre solución con hijos activos (Etapa 3b-2a)", () => {
+  function madre(overrides = {}) {
+    return vial({ id: "m1", lote: "MADRE-1", forma: "solucion", ...overrides });
+  }
+  function hijo(overrides = {}) {
+    return { id: "h1", lote: "HIJO-1", forma: "solucion", madreId: "m1", categoria: "diagnostico", ...overrides };
+  }
+
+  test("con un hijo activo -- botón 'Anular' deshabilitado, mensaje EXACTO de Pablo (singular)", async () => {
+    render(<VialDetalle {...propsBase({ vial: madre(), esAdmin: true, flagOn: true, vialesSedeSinFiltrar: [madre(), hijo()] })} />);
+    await screen.findByText("MADRE-1");
+    expect(screen.getByText("Anular stock").disabled).toBe(true);
+    expect(await screen.findByText(
+      "Este stock madre tiene 1 stock hijo activo. Para corregirlo, anulá primero las extracciones de pacientes, después los stock hijo, y recién entonces este stock madre."
+    )).toBeTruthy();
+  });
+
+  test("con dos hijos activos -- mensaje en plural (29/11, corrección de gramática)", async () => {
+    const hijo2 = hijo({ id: "h2", lote: "HIJO-2" });
+    render(<VialDetalle {...propsBase({ vial: madre(), esAdmin: true, flagOn: true, vialesSedeSinFiltrar: [madre(), hijo(), hijo2] })} />);
+    await screen.findByText("MADRE-1");
+    expect(screen.getByText("Anular stock").disabled).toBe(true);
+    expect(await screen.findByText(
+      "Este stock madre tiene 2 stock hijo activos. Para corregirlo, anulá primero las extracciones de pacientes, después los stock hijo, y recién entonces este stock madre."
+    )).toBeTruthy();
+  });
+
+  test("con el hijo ANULADO -- no cuenta, botón habilitado", async () => {
+    const anulaciones = new Map([["h1", { motivo: "corrección" }]]);
+    render(<VialDetalle {...propsBase({ vial: madre(), esAdmin: true, flagOn: true, anulaciones, vialesSedeSinFiltrar: [madre(), hijo()] })} />);
+    await screen.findByText("MADRE-1");
+    expect(screen.getByText("Anular stock").disabled).toBe(false);
+    expect(screen.queryByText(/stock hijo activo/)).toBeNull();
+  });
+
+  test("sin ningún hijo -- botón habilitado, sin mensaje", async () => {
+    render(<VialDetalle {...propsBase({ vial: madre(), esAdmin: true, flagOn: true, vialesSedeSinFiltrar: [madre()] })} />);
+    await screen.findByText("MADRE-1");
+    expect(screen.getByText("Anular stock").disabled).toBe(false);
+  });
+
+  test("D9 NO aplica a una cápsula -- Anular sigue sin bloqueo nuevo, aunque hubiera 'hijos' raros en la lista", async () => {
+    const capsula = { id: "c1", lote: "CAPSULA-1", forma: "capsula", actividadCalibrada: 100, fechaCalibracion: new Date() };
+    render(<VialDetalle {...propsBase({ vial: capsula, esAdmin: true, flagOn: true, vialesSedeSinFiltrar: [capsula, hijo({ madreId: "c1" })] })} />);
+    await screen.findByText("CAPSULA-1");
+    // Rama de cápsula: el botón "Anular" (vial) nunca pasa por bloqueoAnular.
+    // flagOn=true acá -> el texto es "Anular stock" (ver early-return de cápsula).
+    expect(screen.getByText("Anular stock").disabled).toBe(false);
+  });
+
+  test("con la bandera apagada -- nunca bloquea, aunque haya hijos activos (D6)", async () => {
+    render(<VialDetalle {...propsBase({ vial: madre(), esAdmin: true, flagOn: false, vialesSedeSinFiltrar: [madre(), hijo()] })} />);
+    await screen.findByText("MADRE-1");
+    expect(screen.getByText("Anular vial").disabled).toBe(false);
+    expect(screen.queryByText(/stock hijo activo/)).toBeNull();
+  });
+});
+
+// D2 (Etapa 3b-2a, bloqueo solo-cliente, detrás de flagOn): "extracción de
+// paciente activa" = i131_extraccion de este hijo que NO es su propia
+// preparación (sin hijoId) y no está anulada.
+describe("VialDetalle -- D2: no anular un stock hijo con extracciones de pacientes sin anular (Etapa 3b-2a)", () => {
+  function hijoVial(overrides = {}) {
+    return vial({ id: "h1", lote: "HIJO-1", forma: "solucion", madreId: "m1", categoria: "diagnostico", ...overrides });
+  }
+  function extraccionPaciente(overrides = {}) {
+    return { id: "ex1", viales: [{ vialId: "h1", mlExtraidos: 0.1 }], actividadCalculada: 10, actividadMedida: 9.8, ...overrides };
+  }
+
+  test("con una extracción de paciente activa -- botón deshabilitado, mensaje EXACTO de Pablo", async () => {
+    render(<VialDetalle {...propsBase({ vial: hijoVial(), esAdmin: true, flagOn: true, extracciones: [extraccionPaciente()] })} />);
+    await screen.findByText("HIJO-1");
+    expect(screen.getByText("Anular stock").disabled).toBe(true);
+    expect(await screen.findByText("Este stock hijo tiene extracciones de pacientes sin anular. Anulalas primero y después anulá el stock hijo.")).toBeTruthy();
+  });
+
+  test("con la extracción ANULADA -- no cuenta, botón habilitado", async () => {
+    const anulaciones = new Map([["ex1", { motivo: "corrección" }]]);
+    render(<VialDetalle {...propsBase({ vial: hijoVial(), esAdmin: true, flagOn: true, extracciones: [extraccionPaciente()], anulaciones })} />);
+    await screen.findByText("HIJO-1");
+    expect(screen.getByText("Anular stock").disabled).toBe(false);
+  });
+
+  test("la propia preparación (hijoId) del hijo NO cuenta como extracción de paciente", async () => {
+    const preparacion = { id: "prep_h1", hijoId: "h1", viales: [{ vialId: "m1", mlExtraidos: 0.5 }], actividadCalculada: 50, actividadMedida: 48 };
+    // Nota: la preparación referencia al MADRE (m1) en `viales`, no al hijo
+    // -- extraccionesDelVial filtra por viales[].vialId === vial.id (h1),
+    // así que esta preparación en particular ni aparecería en
+    // extraccionesDelVial del hijo. Este test confirma explícitamente que,
+    // aunque apareciera, el filtro !e.hijoId la excluiría de todos modos.
+    render(<VialDetalle {...propsBase({ vial: hijoVial(), esAdmin: true, flagOn: true, extracciones: [preparacion] })} />);
+    await screen.findByText("HIJO-1");
+    expect(screen.getByText("Anular stock").disabled).toBe(false);
+  });
+
+  // Pedido explícito de Pablo (29/11): demostrar si hay un hueco de
+  // ventana. Esto prueba que la LÓGICA de D2 (filtrar extraccionesDelVial)
+  // encuentra una extracción vieja SI llega en la prop `extracciones` --
+  // no prueba que la ventana del padre (TabStockViales.jsx#fechaMinimaVigentes)
+  // siempre la incluya; ese es un argumento matemático aparte (ver informe).
+  test("una extracción de paciente VIEJA (muchos días antes) -- D2 la detecta igual si está en la prop extracciones", async () => {
+    const vieja = extraccionPaciente({ id: "ex-vieja", fecha: new Date("2026-01-01T10:00:00") });
+    render(<VialDetalle {...propsBase({ vial: hijoVial(), esAdmin: true, flagOn: true, extracciones: [vieja] })} />);
+    await screen.findByText("HIJO-1");
+    expect(screen.getByText("Anular stock").disabled).toBe(true);
+  });
+
+  test("con la bandera apagada -- nunca bloquea, aunque haya extracciones de paciente activas", async () => {
+    render(<VialDetalle {...propsBase({ vial: hijoVial(), esAdmin: true, flagOn: false, extracciones: [extraccionPaciente()] })} />);
+    await screen.findByText("HIJO-1");
+    expect(screen.getByText("Anular vial").disabled).toBe(false);
+  });
+});
+
+describe("VialDetalle -- anulaciones SIN cargar: no permite anular hasta confirmar (Etapa 3b-2a)", () => {
+  test("madre solución, anulacionesCargadas=false -- botón deshabilitado con 'Verificando...', aunque no haya ningún hijo real", async () => {
+    const madre = vial({ id: "m1", lote: "MADRE-1", forma: "solucion" });
+    render(<VialDetalle {...propsBase({ vial: madre, esAdmin: true, flagOn: true, anulacionesCargadas: false, vialesSedeSinFiltrar: [madre] })} />);
+    await screen.findByText("MADRE-1");
+    expect(screen.getByText("Anular stock").disabled).toBe(true);
+    // Match específico -- "Verificando el saldo real..." (CurvaDecaimiento,
+    // corrección de saldo ya existente) también matchea /Verificando/.
+    expect(await screen.findByText(/Verificando qué extracciones/)).toBeTruthy();
+  });
+});
+
+// Pedido explícito de Pablo (29/11): confirmar con el código real que D2,
+// en un hijo DECAÍDO abierto desde "Ver anteriores", se evalúa sobre el
+// historial COMPLETO (actasDesdeFecha, sin límite) y nunca sobre una
+// ventana parcial -- y que "Anular" queda en "Verificando..." hasta que
+// ese fetch propio termine.
+describe("VialDetalle -- D2 en un hijo DECAÍDO: nunca evalúa sobre un historial parcial (29/11)", () => {
+  function hijoDecaido(overrides = {}) {
+    return vial({ id: "h1", lote: "HIJO-DECAIDO", forma: "solucion", madreId: "m1", categoria: "diagnostico", ...overrides });
+  }
+
+  test("mientras el historial completo todavía está cargando -- 'Anular' queda deshabilitado con 'Verificando...', nunca habilitado por el [] intermedio", async () => {
+    const mod = await import("../../services/firestore/actas.js");
+    mod.actasDesdeFecha.mockImplementation(() => new Promise(() => {})); // nunca resuelve
+    render(<VialDetalle {...propsBase({ vial: hijoDecaido(), estaDecaido: true, esAdmin: true, flagOn: true, extracciones: [] })} />);
+    await screen.findByText("HIJO-DECAIDO");
+    expect(screen.getByText("Anular stock").disabled).toBe(true);
+    expect(await screen.findByText(/Verificando qué extracciones/)).toBeTruthy();
+  });
+
+  test("una vez resuelto el historial completo -- D2 bloquea por una extracción que sólo está ahí, nunca en la ventana (vacía) de vigentes", async () => {
+    const mod = await import("../../services/firestore/actas.js");
+    const extraccionVieja = { id: "ex-vieja", viales: [{ vialId: "h1", mlExtraidos: 0.1 }], actividadCalculada: 10, actividadMedida: 9.8 };
+    mod.actasDesdeFecha.mockResolvedValue([extraccionVieja]);
+    render(<VialDetalle {...propsBase({ vial: hijoDecaido(), estaDecaido: true, esAdmin: true, flagOn: true, extracciones: [] })} />);
+    await screen.findByText("HIJO-DECAIDO");
+    expect(await screen.findByText("Este stock hijo tiene extracciones de pacientes sin anular. Anulalas primero y después anulá el stock hijo.")).toBeTruthy();
+    expect(screen.getByText("Anular stock").disabled).toBe(true);
+  });
+});
+
+describe("VialDetalle -- preparación de stock hijo en 'Extracciones de este vial' (Etapa 3b-2a)", () => {
+  test("preparación (hijoId) -- rotulada, SIN botón Anular; extracción normal sigue anulable", async () => {
+    const madreConHijo = vial({ id: "m1", lote: "MADRE-1", forma: "solucion" });
+    const preparacion = { id: "prep_h1", hijoId: "h1", fecha: new Date(), viales: [{ vialId: "m1", mlExtraidos: 0.5 }], actividadCalculada: 50, actividadMedida: 48, usuarioNombre: "Técnica" };
+    const normal = { id: "ex1", fecha: new Date(), viales: [{ vialId: "m1", mlExtraidos: 1 }], actividadCalculada: 100, actividadMedida: 98, usuarioNombre: "Técnica" };
+    render(<VialDetalle {...propsBase({ vial: madreConHijo, esAdmin: true, flagOn: true, extracciones: [preparacion, normal], vialesSedeSinFiltrar: [madreConHijo] })} />);
+    await screen.findByText("Preparación de stock hijo");
+    // Sólo 1 "Anular" en la lista de extracciones (el de la extracción
+    // normal) -- la preparación no tiene ninguno.
+    const botonesAnularExtraccion = screen.getAllByText("Anular");
+    expect(botonesAnularExtraccion.length).toBe(1);
+  });
+});
+
+describe("VialDetalle -- un stock hijo admite extracción de paciente como cualquier vial (Etapa 3b-2a)", () => {
+  test("flujo de '+ Nueva extracción' funciona igual sobre un hijo", async () => {
+    const mod = await import("../../services/firestore/actas.js");
+    const user = userEvent.setup();
+    const hijoVial = vial({ id: "h1", lote: "HIJO-1", forma: "solucion", madreId: "m1", categoria: "diagnostico", actividadCalibrada: 90, volumenInicial: 100.5, fechaCalibracion: new Date() });
+    render(<VialDetalle {...propsBase({ vial: hijoVial, todosLosViales: [hijoVial] })} />);
+    await user.click(await screen.findByRole("button", { name: "+ Nueva extracción" }));
+    await user.type(labelInput("mL extraídos"), "1");
+    await user.selectOptions(screen.getAllByRole("combobox").find((s) => s.value === "uci"), "mci");
+    await user.type(labelInput("Actividad medida (activímetro)"), "0.5");
+    await user.click(screen.getByText("Guardar extracción"));
+    await waitFor(() => expect(mod.addActaI131Extraccion).toHaveBeenCalled());
+    const payload = mod.addActaI131Extraccion.mock.calls[0][0];
+    expect(payload.viales).toEqual([{ vialId: "h1", mlExtraidos: 1 }]);
+  });
+});
+
+// Bug real (29/11, encontrado en prueba manual de Etapa 3b-2a): un madre/
+// hijo/cápsula creado con los constructores nuevos (antes del fix) no
+// tenía `sedeNombre` -- guardarExtraccion copiaba `vial.sedeNombre` tal
+// cual, mandando un `undefined` EXPLÍCITO que el SDK de Firestore
+// rechaza con "Unsupported field value: undefined" ANTES de llegar al
+// servidor. Este describe reproduce el caso (vial SIN sedeNombre) y
+// confirma el fix (spread condicional en VialDetalle.jsx).
+describe("VialDetalle -- bug real: extracción sobre un vial SIN sedeNombre no manda undefined explícito (29/11)", () => {
+  test("vial sin sedeNombre -- el payload de la extracción NO incluye la clave 'sedeNombre'", async () => {
+    const mod = await import("../../services/firestore/actas.js");
+    const user = userEvent.setup();
+    // vial() de este archivo no manda sedeNombre por default -- simula
+    // exactamente un madre/hijo/cápsula creado con los 3 constructores
+    // nuevos sin pasarles el parámetro (como pasaba antes del fix).
+    const vialSinNombre = vial({ id: "v-sin-nombre" });
+    expect("sedeNombre" in vialSinNombre).toBe(false);
+    render(<VialDetalle {...propsBase({ vial: vialSinNombre })} />);
+    await user.click(await screen.findByRole("button", { name: "+ Nueva extracción" }));
+    await user.type(labelInput("mL extraídos"), "1");
+    await user.selectOptions(screen.getAllByRole("combobox").find((s) => s.value === "uci"), "mci");
+    await user.type(labelInput("Actividad medida (activímetro)"), "0.5");
+    await user.click(screen.getByText("Guardar extracción"));
+    await waitFor(() => expect(mod.addActaI131Extraccion).toHaveBeenCalled());
+    const payload = mod.addActaI131Extraccion.mock.calls[0][0];
+    // La clave NUNCA debe estar presente con valor undefined -- el SDK
+    // real de Firestore (no mockeado acá) rechaza exactamente eso. Antes
+    // del fix, este assert fallaba: "sedeNombre" in payload era true,
+    // con payload.sedeNombre === undefined.
+    expect("sedeNombre" in payload).toBe(false);
+  });
+
+  test("vial CON sedeNombre -- se copia tal cual (regresión, comportamiento de siempre)", async () => {
+    const mod = await import("../../services/firestore/actas.js");
+    const user = userEvent.setup();
+    const vialConNombre = vial({ id: "v-con-nombre", sedeNombre: "FUESMEN Central" });
+    render(<VialDetalle {...propsBase({ vial: vialConNombre })} />);
+    await user.click(await screen.findByRole("button", { name: "+ Nueva extracción" }));
+    await user.type(labelInput("mL extraídos"), "1");
+    await user.selectOptions(screen.getAllByRole("combobox").find((s) => s.value === "uci"), "mci");
+    await user.type(labelInput("Actividad medida (activímetro)"), "0.5");
+    await user.click(screen.getByText("Guardar extracción"));
+    await waitFor(() => expect(mod.addActaI131Extraccion).toHaveBeenCalled());
+    const payload = mod.addActaI131Extraccion.mock.calls[0][0];
+    expect(payload.sedeNombre).toBe("FUESMEN Central");
+  });
+});

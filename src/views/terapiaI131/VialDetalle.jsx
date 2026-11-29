@@ -8,8 +8,9 @@ import { addActaI131Extraccion, actasDesdeFecha } from "../../services/firestore
 import { diasTranscurridos, actividadRestante, volumenExtraidoDe, calcularDesglosePorVial, fechaMenosMargenDias } from "../../helpers/decaimientoI131.js";
 import { DesgloseCalculo, AvisoGuiaNoOficial } from "./DesgloseCalculo.jsx";
 import { CurvaDecaimiento } from "./CurvaDecaimiento.jsx";
-import { CATEGORIA_VIAL_LABEL, categoriaVial, TIPO_LABEL_I131 } from "../../constants/tipoI131.js";
+import { CATEGORIA_VIAL_LABEL, categoriaVial, esVialLegado, TIPO_LABEL_I131 } from "../../constants/tipoI131.js";
 import { mCiATextoMicroCi, microCiAMCi, pareceErrorDeUnidad } from "../../helpers/unidadesI131.js";
+import { estadoCapsula } from "../../helpers/capsulaI131.js";
 
 const LINEA_VACIA = () => ({ vialId: "", ml: "" });
 
@@ -40,7 +41,7 @@ function detalleDilucion(v) {
 // llega filtrado a vigentes desde el padre -- un vial decaído nunca se
 // ofrece para combinar, pero la línea 0 (el vial actual) sigue siendo él
 // mismo sin importar si está en esa lista o no.
-export function VialDetalle({ vial, estaDecaido, anulacionVial, todosLosViales, extracciones, extraccionesVinculadas, anulaciones, anulacionesCargadas, anulacionesError, catalogo, usuario, esAdmin, onToast, onVolver, onAnular }) {
+export function VialDetalle({ vial, estaDecaido, anulacionVial, todosLosViales, vialesSedeSinFiltrar = [], extracciones, extraccionesVinculadas, anulaciones, anulacionesCargadas, anulacionesError, catalogo, usuario, esAdmin, onToast, flagOn = false, onVolver, onAnular }) {
   // estadoAnulaciones (28/11, corrección de saldo) -- igual criterio que
   // TabStockViales.jsx#estadoAnulaciones: "ok" sólo con el primer snapshot
   // de anulaciones ya confirmado. Sólo tapa los NÚMEROS de saldo (Volumen
@@ -110,10 +111,60 @@ export function VialDetalle({ vial, estaDecaido, anulacionVial, todosLosViales, 
   // MISMA categoría que el actual -- mezclar mL de un vial terapéutico con
   // uno diagnóstico en una sola extracción no tiene sentido clínico.
   // Decaídos nunca entran acá (ver comentario de todosLosViales arriba).
+  // Stock madre/hijo (Etapa 3b-1): una cápsula nunca se combina con nada
+  // (no tiene mL que combinar, firestore.rules la prohíbe explícitamente)
+  // -- excluida SIEMPRE, no depende de flagOn (misma lógica de
+  // correctness que el resto de las guardas de cápsula de este archivo).
   const vialesParaCombinar = useMemo(
-    () => todosLosViales.filter((v) => categoriaVial(v) === categoriaVial(vial)),
+    () => todosLosViales.filter((v) => categoriaVial(v) === categoriaVial(vial) && v.forma !== "capsula"),
     [todosLosViales, vial]
   );
+
+  // D9/D2 (Etapa 3b-2a, bloqueos solo-cliente -- firestore.rules NO los
+  // refuerza, confirmado en el plan: sin forma barata de acotar el
+  // conjunto de hijos/extracciones de un vial en una regla). Detrás de
+  // flagOn -- a diferencia de la rama de cápsula (guarda de correctness),
+  // esto es una restricción de NEGOCIO nueva: con la bandera apagada tiene
+  // que bloquear exactamente como hoy (nunca). "Hijo activo" = vial con
+  // madreId == este vial y sin anulación -- sólo puede haber alguno si
+  // ESTE vial es un madre 'solucion' (D5 ya impide hijo-de-hijo, así que
+  // ningún otro forma/madreId propio llega a tener hijos). "Extracción de
+  // paciente activa" = i131_extraccion de ESTE vial que NO es su propia
+  // preparación (sin hijoId) y no está anulada -- sólo tiene sentido si
+  // ESTE vial ES un hijo (tiene madreId); un madre no filtra por esto.
+  const hijosActivos = useMemo(() => {
+    if (!flagOn || vial.forma !== "solucion" || vial.madreId) return [];
+    return vialesSedeSinFiltrar.filter((v) => v.madreId === vial.id && !anulaciones.has(v.id));
+  }, [flagOn, vial, vialesSedeSinFiltrar, anulaciones]);
+  const extraccionesPacienteActivasDelHijo = useMemo(() => {
+    if (!flagOn || !vial.madreId) return [];
+    return extraccionesDelVial.filter((e) => !e.hijoId && !anulaciones.has(e.id));
+  }, [flagOn, vial, extraccionesDelVial, anulaciones]);
+  // Mensajes EXACTOS (29/11, Pablo) -- orden escalonado: extracciones de
+  // pacientes -> hijos -> madre -> recarga. Gramática (29/11, ajuste):
+  // singular/plural de "stock hijo activo(s)".
+  function textoHijosActivos(n) {
+    return `Este stock madre tiene ${n} stock hijo activo${n === 1 ? "" : "s"}. Para corregirlo, anulá primero las extracciones de pacientes, después los stock hijo, y recién entonces este stock madre.`;
+  }
+  // "Verificando" bloquea ACÁ también -- mismo criterio que ya tapa los
+  // números de saldo, pero esta vez tapando la posibilidad misma de
+  // anular (no sólo un número), por 2 motivos independientes que pueden
+  // estar cargando a la vez: (1) anulacionesCargadas=false -- hijosActivos/
+  // extraccionesPacienteActivasDelHijo podrían estar contando de más
+  // mientras el Map de anulaciones todavía no tiene el primer snapshot
+  // confirmado; (2) cargandoHistorialDecaido=true (ajuste 29/11, hallazgo
+  // real) -- para un HIJO decaído, extraccionesDelVial viene de
+  // extraccionesPropias (su propio historial completo, pedido a actasDesdeFecha,
+  // ver el useEffect de arriba), que arranca en [] mientras carga -- sin
+  // este chequeo, D2 evaluaría sobre un historial VACÍO durante ese
+  // instante (falso negativo: dejaría anular con extracciones activas que
+  // todavía no llegaron) en vez de tapar la decisión hasta tener el dato
+  // real completo.
+  const bloqueoAnular = !flagOn ? null
+    : !anulacionesCargadas || cargandoHistorialDecaido ? "Verificando qué extracciones/stock hijo están anulados..."
+    : hijosActivos.length > 0 ? textoHijosActivos(hijosActivos.length)
+    : extraccionesPacienteActivasDelHijo.length > 0 ? "Este stock hijo tiene extracciones de pacientes sin anular. Anulalas primero y después anulá el stock hijo."
+    : null;
 
   const volumenExtraido = volumenExtraidoDe(vial.id, extraccionesDeEsteVialVigentes);
   const volumenRestante = Math.max(0, vial.volumenInicial - volumenExtraido);
@@ -178,7 +229,17 @@ export function VialDetalle({ vial, estaDecaido, anulacionVial, todosLosViales, 
     setGuardando(true);
     try {
       await addActaI131Extraccion({
-        sedeId: vial.sedeId, sedeNombre: vial.sedeNombre,
+        sedeId: vial.sedeId,
+        // Bug real (29/11, encontrado en prueba manual de Etapa 3b-2a):
+        // copiar vial.sedeNombre tal cual -- si el vial no lo tiene (hoy
+        // corregido en los 3 constructores de madre/hijo/cápsula, pero
+        // defensivo acá también por si cualquier otro vial, viejo o
+        // futuro, quedara sin el campo por el motivo que sea) -- el SDK
+        // de Firestore rechaza un valor `undefined` EXPLÍCITO con
+        // "Unsupported field value: undefined", antes de llegar al
+        // servidor. Mismo patrón ya usado abajo para pacienteFicha
+        // (spread condicional, nunca el campo con undefined a propósito).
+        ...(vial.sedeNombre != null ? { sedeNombre: vial.sedeNombre } : {}),
         viales: validas.map((l) => ({ vialId: l.vialId, mlExtraidos: parseFloat(l.ml) })),
         vialIds: validas.map((l) => l.vialId),
         desglosePorVial: validas.map((l) => l.desglose),
@@ -197,11 +258,62 @@ export function VialDetalle({ vial, estaDecaido, anulacionVial, todosLosViales, 
     }
   }
 
+  // Stock madre/hijo (Etapa 3b-1): una cápsula se muestra con SÓLO datos
+  // de identificación + estado binario -- nunca el form de extracción, ni
+  // "Combinar viales", ni la curva de decaimiento por volumen (todas esas
+  // 3 cosas asumen volumenInicial, que una cápsula no tiene). Este early
+  // return va DESPUÉS de todos los hooks (useState/useEffect/useMemo de
+  // arriba, que corren igual sin importar la forma -- React no permite
+  // saltearlos condicionalmente) y ANTES del JSX principal. NO depende de
+  // flagOn -- es una guarda de correctness (evitar NaN en volumenRestante/
+  // actRestante, nunca calculados ni mostrados acá), no de visibilidad de
+  // feature; el botón "Anular" se comporta EXACTAMENTE igual que en un
+  // vial de hoy (esAdmin && !anulacionVial, sin ningún bloqueo nuevo --
+  // confirmado que hoy un vial con extracciones tampoco bloquea su propia
+  // anulación).
+  if (vial.forma === "capsula") {
+    const estado = estadoCapsula(vial.id, extracciones, anulaciones);
+    return (
+      <div className="flex flex-col gap-4">
+        <div className="flex items-center gap-2">
+          <button onClick={onVolver} className="text-xs text-blue-600 hover:text-blue-800 font-semibold flex items-center gap-1 min-h-11 md:min-h-0">
+            {flagOn ? "← Volver a stock" : "← Volver a viales"}
+          </button>
+        </div>
+        <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-5">
+          <div className="flex items-start justify-between gap-3 mb-3">
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="font-mono font-bold text-gray-800 text-lg">{vial.lote}</span>
+                <Badge color="purple">Cápsula</Badge>
+                <Badge color={estado === "usada" ? "gray" : "green"}>{estado === "usada" ? "Usada" : "Disponible"}</Badge>
+              </div>
+              <div className="text-xs text-gray-400">{catalogo.sedes[vial.sedeId]?.short || "—"}</div>
+            </div>
+            {esAdmin && !anulacionVial && (
+              <button onClick={() => onAnular(vial)} className="text-xs text-orange-500 hover:text-orange-700 font-semibold px-2 py-1 rounded-lg hover:bg-orange-50 transition min-h-11 md:min-h-0">
+                {flagOn ? "Anular stock" : "Anular vial"}
+              </button>
+            )}
+          </div>
+          {anulacionVial && (
+            <div className="text-xs text-orange-500 font-semibold mb-3">ANULADO: {anulacionVial.motivo}</div>
+          )}
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
+            <div><div className="text-gray-400">Calibración</div><div className="font-semibold text-gray-700">{fmtTs(vial.fechaCalibracion)}</div></div>
+            <div><div className="text-gray-400">Actividad calibrada</div><div className="font-semibold text-gray-700">{vial.actividadCalibrada} mCi</div></div>
+            <div><div className="text-gray-400">Proveedor</div><div className="font-semibold text-gray-700">{vial.proveedor || "—"}</div></div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="flex flex-col gap-4">
       <div className="flex items-center gap-2">
         <button onClick={onVolver} className="text-xs text-blue-600 hover:text-blue-800 font-semibold flex items-center gap-1 min-h-11 md:min-h-0">
-          ← Volver a viales
+          {flagOn ? "← Volver a stock" : "← Volver a viales"}
         </button>
       </div>
 
@@ -212,19 +324,37 @@ export function VialDetalle({ vial, estaDecaido, anulacionVial, todosLosViales, 
           <div>
             <div className="flex items-center gap-2">
               <span className="font-mono font-bold text-gray-800 text-lg">{vial.lote}</span>
-              <Badge color={CATEGORIA_VIAL_LABEL[categoriaVial(vial)].color}>{CATEGORIA_VIAL_LABEL[categoriaVial(vial)].label}</Badge>
+              {/* Stock madre/hijo (Etapa 3b-1): categoría se oculta cuando
+                  el vial tiene `forma` (madre/hijo nuevos, D6) -- SIEMPRE
+                  visible en legado o con la bandera apagada. */}
+              {(!flagOn || esVialLegado(vial)) && (
+                <Badge color={CATEGORIA_VIAL_LABEL[categoriaVial(vial)].color}>{CATEGORIA_VIAL_LABEL[categoriaVial(vial)].label}</Badge>
+              )}
+              {flagOn && esVialLegado(vial) && <Badge color="teal">Legado</Badge>}
               {estaDecaido && <Badge color="gray">Decaído</Badge>}
             </div>
             <div className="text-xs text-gray-400">{catalogo.sedes[vial.sedeId]?.short || "—"}</div>
           </div>
           {esAdmin && !anulacionVial && (
-            <button onClick={() => onAnular(vial)} className="text-xs text-orange-500 hover:text-orange-700 font-semibold px-2 py-1 rounded-lg hover:bg-orange-50 transition min-h-11 md:min-h-0">
-              Anular vial
+            <button
+              onClick={() => onAnular(vial)}
+              disabled={!!bloqueoAnular}
+              title={bloqueoAnular || undefined}
+              className="text-xs text-orange-500 hover:text-orange-700 font-semibold px-2 py-1 rounded-lg hover:bg-orange-50 transition min-h-11 md:min-h-0 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent"
+            >
+              {flagOn ? "Anular stock" : "Anular vial"}
             </button>
           )}
         </div>
         {anulacionVial && (
           <div className="text-xs text-orange-500 font-semibold mb-3">ANULADO: {anulacionVial.motivo}</div>
+        )}
+        {/* D9/D2 (Etapa 3b-2a): bloqueo escalonado -- mensaje EXACTO
+            (textos de Pablo, 29/11), nunca se inventa uno nuevo. */}
+        {esAdmin && !anulacionVial && bloqueoAnular && (
+          <div className="text-xs text-amber-700 font-medium bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 mb-3">
+            {bloqueoAnular}
+          </div>
         )}
         {cargandoHistorialDecaido && (
           <div className="text-xs text-gray-400 mb-3">Cargando historial completo de extracciones…</div>
@@ -263,7 +393,7 @@ export function VialDetalle({ vial, estaDecaido, anulacionVial, todosLosViales, 
 
       {anulacionVial ? (
         <div className="text-xs text-orange-700 font-medium bg-orange-50 border border-orange-200 rounded-xl px-4 py-3">
-          Este vial fue anulado ({anulacionVial.motivo}) — no se pueden registrar nuevas extracciones sobre él.
+          {flagOn ? "Este stock" : "Este vial"} fue anulado ({anulacionVial.motivo}) — no se pueden registrar nuevas extracciones sobre él.
         </div>
       ) : (
         <div className="flex justify-end">
@@ -369,7 +499,7 @@ export function VialDetalle({ vial, estaDecaido, anulacionVial, todosLosViales, 
 
       <div className="bg-white rounded-2xl shadow-sm border border-gray-100">
         <div className="px-4 py-3 border-b border-gray-100 flex items-center justify-between">
-          <span className="text-xs font-bold text-gray-500 uppercase tracking-wide">Extracciones de este vial</span>
+          <span className="text-xs font-bold text-gray-500 uppercase tracking-wide">Extracciones de este {flagOn ? "stock" : "vial"}</span>
           <Badge color="blue">{extraccionesDelVial.length}</Badge>
         </div>
         <div className="divide-y divide-gray-50">
@@ -381,10 +511,19 @@ export function VialDetalle({ vial, estaDecaido, anulacionVial, todosLosViales, 
               <div key={e.id} className={`p-4 flex flex-col gap-2 ${anulacion ? "opacity-50" : ""}`}>
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs text-gray-500">{fmtTs(e.fecha)} · {e.usuarioNombre}</span>
-                  {esAdmin && !anulacion && (
-                    <button onClick={() => onAnular(e)} className="text-xs text-orange-500 hover:text-orange-700 font-semibold px-2 py-1 rounded-lg hover:bg-orange-50 transition min-h-11 md:min-h-0">
-                      Anular
-                    </button>
+                  {/* Preparación de stock hijo (Etapa 3b-2a): e.hijoId --
+                      nunca se anula sola (ya rechazado por servicio/regla,
+                      Etapa 3a/Etapa 1), así que acá ni se ofrece el botón.
+                      Usos de cápsula/extracciones normales siguen anulables
+                      igual que siempre, sin cambios. */}
+                  {e.hijoId ? (
+                    <span className="text-xs text-blue-600 font-semibold">Preparación de stock hijo</span>
+                  ) : (
+                    esAdmin && !anulacion && (
+                      <button onClick={() => onAnular(e)} className="text-xs text-orange-500 hover:text-orange-700 font-semibold px-2 py-1 rounded-lg hover:bg-orange-50 transition min-h-11 md:min-h-0">
+                        Anular
+                      </button>
+                    )
                   )}
                 </div>
                 {e.pacienteFicha && <div className="text-xs text-gray-600">Ficha: <span className="font-mono">{e.pacienteFicha}</span></div>}
@@ -432,7 +571,7 @@ export function VialDetalle({ vial, estaDecaido, anulacionVial, todosLosViales, 
             );
           })}
           {extraccionesDelVial.length === 0 && (
-            <div className="text-center py-10 text-gray-400 text-sm">Sin extracciones registradas de este vial todavía.</div>
+            <div className="text-center py-10 text-gray-400 text-sm">Sin extracciones registradas de este {flagOn ? "stock" : "vial"} todavía.</div>
           )}
         </div>
       </div>

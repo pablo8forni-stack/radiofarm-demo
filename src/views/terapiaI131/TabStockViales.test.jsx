@@ -4,7 +4,7 @@
 // decaimientoI131.test.js -- acá sólo se prueba que el componente la usa
 // bien (qué se ve, qué queda plegado, qué sigue accesible).
 import { describe, test, expect, vi, afterEach } from "vitest";
-import { render, screen, cleanup, waitFor } from "@testing-library/react";
+import { render, screen, cleanup, waitFor, fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { TabStockViales } from "./TabStockViales.jsx";
 
@@ -13,6 +13,17 @@ afterEach(() => {
   vi.restoreAllMocks();
   ENTREGAR_ANULACIONES = true;
   FALLAR_ANULACIONES = false;
+  FLAG_MADRE_HIJO = false;
+  // Ajuste 29/11 -- hallado escribiendo los tests de cápsula usada/vieja:
+  // sin este reset, extraccionesParaTest (u otro de los 3) quedaba con el
+  // valor del test ANTERIOR si el siguiente no lo reasignaba explícito --
+  // antes nunca importaba (todos los tests viejos reasignaban los 3 a la
+  // vez), pero con la cápsula, una extracción/anulación que quedó pegada
+  // de un test anterior alcanza para cambiar si queda en vigentes o en
+  // decaidos. Reset explícito acá, nunca más implícito.
+  vialesParaTest = [];
+  extraccionesParaTest = [];
+  anulacionesParaTest = [];
 });
 
 function listenerCon(cb, datos = []) {
@@ -39,7 +50,18 @@ vi.mock("../../services/firestore/actas.js", () => ({
     return () => {};
   },
   addActaI131Vial: vi.fn(async () => {}),
+  altaStockMadre: vi.fn(async () => "madre-nueva-id"),
+  prepararHijo: vi.fn(async () => ({ hijoId: "hijo-nuevo-id", prepId: "prep_hijo-nuevo-id" })),
   anularActaTransaction: vi.fn(async () => {}),
+}));
+
+// Stock madre/hijo (Etapa 3b-1) -- bandera mockeada, igual patrón que
+// ENTREGAR_ANULACIONES arriba. false por defecto: la prioridad #1 de esta
+// etapa es que, SIN mockear nada, la pantalla se comporte idéntica a
+// antes de esta etapa (ver describe "bandera APAGADA" más abajo).
+let FLAG_MADRE_HIJO = false;
+vi.mock("../../helpers/flags.js", () => ({
+  vialMadreHijoHabilitada: () => FLAG_MADRE_HIJO,
 }));
 
 const catalogo = { sedes: { central: { nombre: "FUESMEN Central", short: "Central" } } };
@@ -47,6 +69,16 @@ const usuario = { nombre: "Técnica Test", email: "tecnica@test.local", sede: "c
 
 const HOY = new Date("2026-11-09T12:00:00");
 const DIA_MS = 24 * 60 * 60 * 1000;
+// AHORA (29/11, ajuste de robustez) -- a diferencia de HOY (fecha
+// absoluta fija, usada en los tests viejos que comparan contra el texto
+// formateado exacto), useAhoraAlVolverVisible() del componente lee la
+// hora REAL del sistema (sin fake timers en este archivo) -- un fixture
+// de cápsula "disponible/reciente" anclado a HOY se corre cada día que
+// pasa de verdad y, a los ~61 días reales de diferencia (100 mCi cruza el
+// umbral de 0,5 mCi), el test empieza a fallar solo. AHORA = la hora real
+// al cargar el archivo -- siempre "recién calibrada" sin importar cuándo
+// se corra esto.
+const AHORA = new Date();
 
 function vial(overrides = {}) {
   return {
@@ -274,5 +306,445 @@ describe("TabStockViales -- corrección de saldo con anulaciones (28/11)", () =>
     rerender(<TabStockViales catalogo={catalogo2} usuario={{ ...usuario, sede: "italiano" }} esAdmin={false} onToast={vi.fn()} />);
 
     expect((await screen.findAllByText("Verificando...")).length).toBeGreaterThan(0);
+  });
+});
+
+// Stock madre/hijo (Etapa 3b-1, D6) -- prioridad #1 de esta etapa: con la
+// bandera apagada, la pantalla tiene que ser IDÉNTICA a como era antes.
+// FLAG_MADRE_HIJO ya arranca en false (default del mock) y afterEach lo
+// resetea -- estos tests no necesitan tocarlo.
+describe("TabStockViales -- bandera APAGADA: idéntica a antes de esta etapa", () => {
+  test("botón sigue diciendo '+ Nuevo vial' -- nunca '+ Nuevo stock madre' ni 'Preparar stock hijo'", async () => {
+    render(<TabStockViales catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} />);
+    expect(await screen.findByText("+ Nuevo vial")).toBeTruthy();
+    expect(screen.queryByText("+ Nuevo stock madre")).toBeNull();
+    expect(screen.queryByText("Preparar stock hijo")).toBeNull();
+    expect(screen.queryByText(/lote anterior al sistema madre\/hijo/i)).toBeNull();
+  });
+
+  test("categoría SIEMPRE visible, aunque el vial de prueba tenga 'forma' -- nunca badge 'Legado'", async () => {
+    vialesParaTest = [vial({ id: "v1", lote: "I131-FORMA-1", forma: "solucion", fechaCalibracion: AHORA })];
+    render(<TabStockViales catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} />);
+    expect((await screen.findAllByText("Terapéutico")).length).toBeGreaterThan(0);
+    expect(screen.queryByText("Legado")).toBeNull();
+  });
+
+  test("header de la lista sigue diciendo 'Viales', no 'Stock'", async () => {
+    render(<TabStockViales catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} />);
+    expect(await screen.findByText("Viales")).toBeTruthy();
+  });
+
+  test("form legado abre SIN checkbox de confirmación", async () => {
+    const user = userEvent.setup();
+    render(<TabStockViales catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} />);
+    await user.click(await screen.findByText("+ Nuevo vial"));
+    expect(await screen.findByText("Nuevo vial de I-131")).toBeTruthy();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+  });
+
+  // Ajuste 29/11 (cápsula usada/vieja -> "Ver anteriores"): esa lógica NO
+  // depende de flagOn (guarda de correctness, misma razón que el resto de
+  // la rama de cápsula) -- sigue aplicándose igual sin la bandera.
+  test("cápsula usada/vieja se mueve a 'Ver anteriores' igual, aunque la bandera esté apagada", async () => {
+    vialesParaTest = [vial({ id: "c1", lote: "I131-CAPSULA-SINFLAG", forma: "capsula", actividadCalibrada: 100, fechaCalibracion: AHORA })];
+    extraccionesParaTest = [{ id: "uso-1", usoCapsulaDe: "c1", viales: [{ vialId: "c1" }] }];
+    const user = userEvent.setup();
+    render(<TabStockViales catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} />);
+    expect(screen.queryByText("I131-CAPSULA-SINFLAG")).toBeNull();
+    await user.click(await screen.findByRole("button", { name: /Ver anteriores/ }));
+    expect((await screen.findAllByText("I131-CAPSULA-SINFLAG")).length).toBeGreaterThan(0);
+  });
+});
+
+describe("TabStockViales -- bandera PRENDIDA: stock madre/hijo (Etapa 3b-1)", () => {
+  test("2 botones: '+ Nuevo stock madre' y 'Cargar vial (lote anterior al sistema madre/hijo)'", async () => {
+    FLAG_MADRE_HIJO = true;
+    render(<TabStockViales catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} />);
+    expect(await screen.findByText("+ Nuevo stock madre")).toBeTruthy();
+    expect(await screen.findByText("Cargar vial (lote anterior al sistema madre/hijo)")).toBeTruthy();
+    expect(screen.queryByText("+ Nuevo vial")).toBeNull();
+  });
+
+  test("header de la lista dice 'Stock'", async () => {
+    FLAG_MADRE_HIJO = true;
+    render(<TabStockViales catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} />);
+    expect(await screen.findByText("Stock")).toBeTruthy();
+  });
+
+  test("selector de forma: 'solución' muestra Volumen recibido; 'cápsula' no muestra ningún campo de volumen", async () => {
+    FLAG_MADRE_HIJO = true;
+    const user = userEvent.setup();
+    render(<TabStockViales catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} />);
+    await user.click(await screen.findByText("+ Nuevo stock madre"));
+    expect(await screen.findByText("Volumen recibido (mL)", { selector: "label" })).toBeTruthy();
+    await user.selectOptions(labelInput("Forma"), "capsula");
+    expect(screen.queryByText("Volumen recibido (mL)", { selector: "label" })).toBeNull();
+  });
+
+  test("guardar con forma solución llama altaStockMadre con volumenInicial, SIN alícuota/diluyente", async () => {
+    FLAG_MADRE_HIJO = true;
+    const { altaStockMadre } = await import("../../services/firestore/actas.js");
+    const user = userEvent.setup();
+    render(<TabStockViales catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} />);
+    await user.click(await screen.findByText("+ Nuevo stock madre"));
+    await user.type(labelInput("Lote (como viene del proveedor)"), "MADRE-TEST-1");
+    await user.type(labelInput("Fecha y hora de calibración"), "2026-11-09T10:00");
+    await user.type(labelInput("Actividad calibrada (mCi)"), "1000");
+    await user.type(labelInput("Proveedor"), "IPEN");
+    await user.type(labelInput("Volumen recibido (mL)"), "100");
+    await user.click(screen.getByText("Guardar stock madre"));
+    await waitFor(() => expect(altaStockMadre).toHaveBeenCalled());
+    const payload = altaStockMadre.mock.calls[0][0];
+    expect(payload.forma).toBe("solucion");
+    expect(payload.categoria).toBe("terapeutico");
+    expect(payload.volumenInicial).toBe(100);
+    expect("volumenAlicuota" in payload).toBe(false);
+    expect("volumenDiluyente" in payload).toBe(false);
+    // sedeNombre (29/11, bug real) -- si faltara, VialDetalle.jsx#
+    // guardarExtraccion rechazaría con "Unsupported field value:
+    // undefined" al registrar cualquier extracción sobre este madre.
+    expect(payload.sedeNombre).toBe("FUESMEN Central");
+  });
+
+  test("guardar con forma cápsula llama altaStockMadre sin ningún campo de volumen", async () => {
+    FLAG_MADRE_HIJO = true;
+    const { altaStockMadre } = await import("../../services/firestore/actas.js");
+    const user = userEvent.setup();
+    render(<TabStockViales catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} />);
+    await user.click(await screen.findByText("+ Nuevo stock madre"));
+    await user.selectOptions(labelInput("Forma"), "capsula");
+    await user.type(labelInput("Lote (como viene del proveedor)"), "CAPSULA-TEST-1");
+    await user.type(labelInput("Fecha y hora de calibración"), "2026-11-09T10:00");
+    await user.type(labelInput("Actividad calibrada (mCi)"), "100");
+    await user.type(labelInput("Proveedor"), "Lab");
+    await user.click(screen.getByText("Guardar stock madre"));
+    await waitFor(() => expect(altaStockMadre).toHaveBeenCalled());
+    const payload = altaStockMadre.mock.calls[0][0];
+    expect(payload.forma).toBe("capsula");
+    expect("volumenInicial" in payload).toBe(false);
+    expect(payload.sedeNombre).toBe("FUESMEN Central"); // 29/11, bug real
+  });
+
+  test("vial legado (sin forma) -- categoría visible + badge 'Legado'", async () => {
+    FLAG_MADRE_HIJO = true;
+    vialesParaTest = [vial({ id: "v2", lote: "I131-LEGADO-1", fechaCalibracion: AHORA })]; // sin forma
+    render(<TabStockViales catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} />);
+    expect((await screen.findAllByText("Legado")).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText("Terapéutico")).length).toBeGreaterThan(0);
+  });
+
+  test("vial con 'forma' (madre/hijo nuevo) -- SIN badge de categoría ni 'Legado'", async () => {
+    FLAG_MADRE_HIJO = true;
+    vialesParaTest = [vial({ id: "v1", lote: "I131-NUEVO-1", forma: "solucion", fechaCalibracion: AHORA })];
+    render(<TabStockViales catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} />);
+    await screen.findAllByText("I131-NUEVO-1");
+    expect(screen.queryByText("Terapéutico")).toBeNull();
+    expect(screen.queryByText("Legado")).toBeNull();
+  });
+
+  test("form legado exige el checkbox de confirmación antes de habilitar Guardar", async () => {
+    FLAG_MADRE_HIJO = true;
+    const user = userEvent.setup();
+    render(<TabStockViales catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} />);
+    await user.click(await screen.findByText("Cargar vial (lote anterior al sistema madre/hijo)"));
+    expect(await screen.findByText("Cargar vial (lote anterior al sistema madre/hijo)", { selector: "h3" })).toBeTruthy();
+    expect(screen.queryByText("Nuevo vial de I-131")).toBeNull();
+    const checkbox = screen.getByRole("checkbox");
+    expect(checkbox.checked).toBe(false);
+    await user.type(labelInput("Lote (como viene del proveedor)"), "LEGADO-TEST-1");
+    await user.type(labelInput("Fecha y hora de calibración"), "2026-11-09T10:00");
+    await user.type(labelInput("Actividad calibrada (mCi)"), "1000");
+    await user.type(labelInput("Volumen extraído del vial original (mL)"), "0.61");
+    await user.type(labelInput("Volumen de agua a diluir (mL)"), "100");
+    expect(screen.getByText("Guardar vial").disabled).toBe(true);
+    await user.click(checkbox);
+    expect(screen.getByText("Guardar vial").disabled).toBe(false);
+  });
+
+  test("cápsula: badge Disponible/Usada, sin columnas de volumen, nunca NaN", async () => {
+    FLAG_MADRE_HIJO = true;
+    vialesParaTest = [vial({ id: "c1", lote: "I131-CAPSULA-1", forma: "capsula", actividadCalibrada: 100, fechaCalibracion: AHORA })];
+    render(<TabStockViales catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} />);
+    expect((await screen.findAllByText("Disponible")).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/NaN/)).toBeNull();
+  });
+
+  // Ajuste 29/11 -- cápsula USADA/vieja va a "Ver anteriores", mismo
+  // criterio que un vial normal (decaidoPorTeorica) para la edad, y
+  // estadoCapsula() === "usada" (con anulaciones ya cargadas) para el uso.
+  test("cápsula USADA -- va a 'Ver anteriores', con badge 'Usada' y sigue clickeable", async () => {
+    FLAG_MADRE_HIJO = true;
+    vialesParaTest = [vial({ id: "c1", lote: "I131-CAPSULA-USADA", forma: "capsula", actividadCalibrada: 100, fechaCalibracion: AHORA })];
+    extraccionesParaTest = [{ id: "uso-1", usoCapsulaDe: "c1", viales: [{ vialId: "c1" }] }];
+    const user = userEvent.setup();
+    render(<TabStockViales catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} />);
+    await screen.findByRole("button", { name: /Ver anteriores/ }); // no está en la lista principal
+    expect(screen.queryByText("I131-CAPSULA-USADA")).toBeNull();
+    await user.click(screen.getByRole("button", { name: /Ver anteriores/ }));
+    expect((await screen.findAllByText("I131-CAPSULA-USADA")).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText("Usada")).length).toBeGreaterThan(0);
+    await user.click(screen.getAllByText("I131-CAPSULA-USADA")[0]);
+    expect(await screen.findByText(/Volver a stock/)).toBeTruthy(); // sigue siendo clickeable, entra al detalle (flagOn=true acá)
+  });
+
+  test("cápsula USADA con el uso ANULADO -- vuelve a la lista principal como Disponible", async () => {
+    FLAG_MADRE_HIJO = true;
+    vialesParaTest = [vial({ id: "c1", lote: "I131-CAPSULA-REANULADA", forma: "capsula", actividadCalibrada: 100, fechaCalibracion: AHORA })];
+    extraccionesParaTest = [{ id: "uso-1", usoCapsulaDe: "c1", viales: [{ vialId: "c1" }] }];
+    anulacionesParaTest = [{ anulaId: "uso-1", motivo: "corrección", sedeId: "central" }];
+    render(<TabStockViales catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} />);
+    expect((await screen.findAllByText("I131-CAPSULA-REANULADA")).length).toBeGreaterThan(0); // directo en la principal
+    expect((await screen.findAllByText("Disponible")).length).toBeGreaterThan(0);
+    expect(screen.queryByRole("button", { name: /Ver anteriores/ })).toBeNull();
+  });
+
+  test("cápsula DISPONIBLE vieja (actividad baja, calibrada hace 60 días) -- va a 'Ver anteriores'", async () => {
+    FLAG_MADRE_HIJO = true;
+    vialesParaTest = [vial({
+      id: "c1", lote: "I131-CAPSULA-VIEJA", forma: "capsula",
+      actividadCalibrada: 1, fechaCalibracion: new Date(AHORA.getTime() - 60 * DIA_MS),
+    })];
+    const user = userEvent.setup();
+    render(<TabStockViales catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} />);
+    expect(screen.queryByText("I131-CAPSULA-VIEJA")).toBeNull();
+    await user.click(await screen.findByRole("button", { name: /Ver anteriores/ }));
+    expect((await screen.findAllByText("I131-CAPSULA-VIEJA")).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/NaN/)).toBeNull(); // nunca lee _remanente de volumen acá tampoco
+  });
+
+  test("cápsula DISPONIBLE reciente -- queda en la lista principal", async () => {
+    FLAG_MADRE_HIJO = true;
+    vialesParaTest = [vial({ id: "c1", lote: "I131-CAPSULA-RECIENTE", forma: "capsula", actividadCalibrada: 100, fechaCalibracion: AHORA })];
+    render(<TabStockViales catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} />);
+    expect((await screen.findAllByText("I131-CAPSULA-RECIENTE")).length).toBeGreaterThan(0);
+    expect(screen.queryByRole("button", { name: /Ver anteriores/ })).toBeNull();
+  });
+
+  test("con las anulaciones SIN cargar todavía -- la cápsula usada NO se mueve, queda en la principal", async () => {
+    FLAG_MADRE_HIJO = true;
+    ENTREGAR_ANULACIONES = false; // el listener todavía no entregó su primer snapshot
+    vialesParaTest = [vial({ id: "c1", lote: "I131-CAPSULA-CARGANDO", forma: "capsula", actividadCalibrada: 100, fechaCalibracion: AHORA })];
+    extraccionesParaTest = [{ id: "uso-1", usoCapsulaDe: "c1", viales: [{ vialId: "c1" }] }];
+    render(<TabStockViales catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} />);
+    expect((await screen.findAllByText("I131-CAPSULA-CARGANDO")).length).toBeGreaterThan(0); // sigue en la principal
+    expect(screen.queryByRole("button", { name: /Ver anteriores/ })).toBeNull();
+  });
+
+  // Integración real (verificación pedida por Pablo, 28/11): click en una
+  // fila de cápsula -> entra a VialDetalle -> "Anular stock" -> el MISMO
+  // ModalAnularActa de siempre -> confirmar -> anularActaTransaction. Sin
+  // ningún mock de ModalAnularActa/Modal -- se renderiza real, para
+  // probar el camino completo, no sólo que el botón exista.
+  test("integración completa: click en cápsula -> Anular -> confirmar -- mismo modal/anulación que un vial normal", async () => {
+    FLAG_MADRE_HIJO = true;
+    const { anularActaTransaction } = await import("../../services/firestore/actas.js");
+    vialesParaTest = [vial({ id: "c1", lote: "I131-CAPSULA-INT", forma: "capsula", actividadCalibrada: 100, proveedor: "Lab", fechaCalibracion: AHORA })];
+    const usuarioAdmin = { ...usuario, sedeAuditando: "central" };
+    const user = userEvent.setup();
+    render(<TabStockViales catalogo={catalogo} usuario={usuarioAdmin} esAdmin={true} onToast={vi.fn()} />);
+    await user.click((await screen.findAllByText("I131-CAPSULA-INT"))[0]);
+    await user.click(await screen.findByText("Anular stock"));
+    expect(await screen.findByText("Anular acta")).toBeTruthy(); // título del Modal, el mismo de siempre
+    await user.type(labelInput("Motivo de la anulación (obligatorio)"), "Prueba de integración");
+    await user.click(screen.getByText("Confirmar anulación"));
+    await waitFor(() => expect(anularActaTransaction).toHaveBeenCalled());
+    const [acta, motivo] = anularActaTransaction.mock.calls[0];
+    expect(acta.id).toBe("c1");
+    expect(motivo).toBe("Prueba de integración");
+  });
+});
+
+describe("TabStockViales -- Preparar stock hijo (Etapa 3b-2a)", () => {
+  function madre(overrides = {}) {
+    return vial({ id: "m1", lote: "MADRE-1", forma: "solucion", volumenInicial: 10, actividadCalibrada: 1000, fechaCalibracion: AHORA, ...overrides });
+  }
+  async function abrirFormHijo(user) {
+    await user.click(await screen.findByText("Preparar stock hijo"));
+  }
+
+  test("selector de madre excluye legado, cápsula y madre anulado", async () => {
+    FLAG_MADRE_HIJO = true;
+    vialesParaTest = [
+      madre(),
+      vial({ id: "leg1", lote: "LEGADO-1" }), // sin forma
+      vial({ id: "cap1", lote: "CAPSULA-1", forma: "capsula", actividadCalibrada: 100, fechaCalibracion: AHORA }),
+      vial({ id: "m2", lote: "MADRE-ANULADA", forma: "solucion", volumenInicial: 10, fechaCalibracion: AHORA }),
+    ];
+    anulacionesParaTest = [{ anulaId: "m2", motivo: "error", sedeId: "central" }];
+    const user = userEvent.setup();
+    render(<TabStockViales catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} />);
+    await abrirFormHijo(user);
+    const selMadre = labelInput("Stock madre");
+    expect(selMadre.innerHTML).toContain("MADRE-1");
+    expect(selMadre.innerHTML).not.toContain("LEGADO-1");
+    expect(selMadre.innerHTML).not.toContain("CAPSULA-1");
+    expect(selMadre.innerHTML).not.toContain("MADRE-ANULADA");
+  });
+
+  test("madre vencido: aparece en el selector, muestra aviso, NO bloquea", async () => {
+    FLAG_MADRE_HIJO = true;
+    vialesParaTest = [madre({ id: "m3", lote: "MADRE-VENCIDA", fechaVencimiento: "2020-01-01" })];
+    const user = userEvent.setup();
+    render(<TabStockViales catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} />);
+    await abrirFormHijo(user);
+    await user.selectOptions(labelInput("Stock madre"), "m3");
+    // Match específico -- el badge rojo "Vencido" de la fila en la lista
+    // principal (desktop+mobile) también contiene "vencido", ambiguo con
+    // un match genérico /vencido/i.
+    expect(await screen.findByText(/Este stock madre está vencido/)).toBeTruthy();
+    await user.type(labelInput("Lote del stock hijo"), "H1");
+    await user.type(labelInput("Volumen alícuota del madre (mL)"), "0.5");
+    await user.type(labelInput("Volumen de diluyente (mL)"), "50");
+    await user.type(labelInput("Actividad medida (activímetro)"), "80");
+    expect(screen.getByText("Guardar stock hijo").disabled).toBe(false); // vencido no bloquea
+  });
+
+  test("muestra el saldo del madre (volumenInicial - extraído)", async () => {
+    FLAG_MADRE_HIJO = true;
+    vialesParaTest = [madre()];
+    extraccionesParaTest = [{ id: "ex1", viales: [{ vialId: "m1", mlExtraidos: 3 }] }];
+    const user = userEvent.setup();
+    render(<TabStockViales catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} />);
+    await abrirFormHijo(user);
+    await user.selectOptions(labelInput("Stock madre"), "m1");
+    expect(await screen.findByText(/7\.00 mL/)).toBeTruthy(); // 10 - 3
+  });
+
+  test("alícuota > saldo -- bloquea el guardado con mensaje claro", async () => {
+    FLAG_MADRE_HIJO = true;
+    vialesParaTest = [madre()]; // 10 mL de saldo
+    const user = userEvent.setup();
+    render(<TabStockViales catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} />);
+    await abrirFormHijo(user);
+    await user.selectOptions(labelInput("Stock madre"), "m1");
+    await user.type(labelInput("Lote del stock hijo"), "H1");
+    await user.type(labelInput("Volumen alícuota del madre (mL)"), "11"); // excede
+    await user.type(labelInput("Volumen de diluyente (mL)"), "50");
+    await user.type(labelInput("Actividad medida (activímetro)"), "80");
+    expect(await screen.findByText(/sólo tiene 10\.00 mL disponibles/)).toBeTruthy();
+    expect(screen.getByText("Guardar stock hijo").disabled).toBe(true);
+  });
+
+  test("alícuota == saldo -- permite guardar", async () => {
+    FLAG_MADRE_HIJO = true;
+    vialesParaTest = [madre()]; // 10 mL de saldo
+    const user = userEvent.setup();
+    render(<TabStockViales catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} />);
+    await abrirFormHijo(user);
+    await user.selectOptions(labelInput("Stock madre"), "m1");
+    await user.type(labelInput("Lote del stock hijo"), "H1");
+    await user.type(labelInput("Volumen alícuota del madre (mL)"), "10"); // exacto
+    await user.type(labelInput("Volumen de diluyente (mL)"), "50");
+    await user.type(labelInput("Actividad medida (activímetro)"), "80");
+    expect(screen.queryByText(/disponibles/)).toBeNull();
+    expect(screen.getByText("Guardar stock hijo").disabled).toBe(false);
+  });
+
+  test("guardar llama prepararHijo con el payload correcto -- hijo 'diagnostico', actividadCalibrada == medida, mCi/mL, entrada en µCi convertida", async () => {
+    FLAG_MADRE_HIJO = true;
+    const { prepararHijo } = await import("../../services/firestore/actas.js");
+    vialesParaTest = [madre()];
+    const user = userEvent.setup();
+    render(<TabStockViales catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} />);
+    await abrirFormHijo(user);
+    await user.selectOptions(labelInput("Stock madre"), "m1");
+    await user.type(labelInput("Lote del stock hijo"), "H1");
+    await user.type(labelInput("Volumen alícuota del madre (mL)"), "0.5");
+    await user.type(labelInput("Volumen de diluyente (mL)"), "50");
+    // Selector de actividad medida por defecto es µCi (ver formHijo.unidadActividadMedida).
+    await user.type(labelInput("Actividad medida (activímetro)"), "80000"); // 80.000 µCi == 80 mCi
+    await user.click(screen.getByText("Guardar stock hijo"));
+    await waitFor(() => expect(prepararHijo).toHaveBeenCalled());
+    const { hijo, preparacion } = prepararHijo.mock.calls[0][0];
+    expect(hijo.categoria).toBe("diagnostico");
+    expect(hijo.madreId).toBe("m1");
+    expect(hijo.actividadCalibrada).toBe(80); // == actividad medida, ya en mCi (decisión 1)
+    expect(hijo.volumenAlicuota).toBe(0.5);
+    expect(hijo.volumenDiluyente).toBe(50);
+    expect(hijo.volumenInicial).toBe(50.5);
+    expect(preparacion.actividadMedida).toBe(80);
+    expect(preparacion.viales).toEqual([{ vialId: "m1", mlExtraidos: 0.5 }]);
+    // sedeNombre (29/11, bug real) -- en AMBOS docs, hijo y preparación.
+    expect(hijo.sedeNombre).toBe("FUESMEN Central");
+    expect(preparacion.sedeNombre).toBe("FUESMEN Central");
+    // actividadCalculada viene de calcularDesglosePorVial(madre, 0.5) -- 0
+    // días transcurridos (fechaCalibracion=AHORA), así que es
+    // (actividadCalibrada/volumenInicial)*alicuota = (1000/10)*0.5 = 50.
+    expect(preparacion.actividadCalculada).toBeCloseTo(50, 1);
+  });
+
+  test("sin ningún madre candidato -- botón visible pero DESHABILITADO, con leyenda", async () => {
+    FLAG_MADRE_HIJO = true;
+    vialesParaTest = []; // sin ningún stock madre solución
+    render(<TabStockViales catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} />);
+    const boton = await screen.findByText("Preparar stock hijo");
+    expect(boton.disabled).toBe(true);
+    expect(screen.getByText("Primero cargá un stock madre solución")).toBeTruthy();
+  });
+
+  test("con un madre candidato -- botón habilitado, sin leyenda", async () => {
+    FLAG_MADRE_HIJO = true;
+    vialesParaTest = [madre()];
+    render(<TabStockViales catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} />);
+    const boton = await screen.findByText("Preparar stock hijo");
+    expect(boton.disabled).toBe(false);
+    expect(screen.queryByText("Primero cargá un stock madre solución")).toBeNull();
+  });
+});
+
+describe("TabStockViales -- Preparar stock hijo: fecha/hora de preparación (29/11)", () => {
+  function madre(overrides = {}) {
+    return vial({ id: "m1", lote: "MADRE-1", forma: "solucion", volumenInicial: 10, actividadCalibrada: 1000, fechaCalibracion: AHORA, ...overrides });
+  }
+  async function abrirFormHijo(user) {
+    await user.click(await screen.findByText("Preparar stock hijo"));
+  }
+  function fmtDT(d) {
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+  async function completarCamposObligatorios(user) {
+    await user.selectOptions(labelInput("Stock madre"), "m1");
+    await user.type(labelInput("Lote del stock hijo"), "H1");
+    await user.type(labelInput("Volumen alícuota del madre (mL)"), "0.5");
+    await user.type(labelInput("Volumen de diluyente (mL)"), "50");
+    await user.type(labelInput("Actividad medida (activímetro)"), "80");
+  }
+
+  test("fecha futura -- bloqueada, con mensaje claro", async () => {
+    FLAG_MADRE_HIJO = true;
+    vialesParaTest = [madre()];
+    const user = userEvent.setup();
+    render(<TabStockViales catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} />);
+    await abrirFormHijo(user);
+    await completarCamposObligatorios(user);
+    fireEvent.change(labelInput("Fecha y hora de preparación"), { target: { value: fmtDT(new Date(Date.now() + DIA_MS)) } });
+    expect(await screen.findByText(/no puede ser futura/)).toBeTruthy();
+    expect(screen.getByText("Guardar stock hijo").disabled).toBe(true);
+  });
+
+  test("mismo día, antes de ahora -- permitida", async () => {
+    FLAG_MADRE_HIJO = true;
+    vialesParaTest = [madre()];
+    const user = userEvent.setup();
+    render(<TabStockViales catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} />);
+    await abrirFormHijo(user);
+    await completarCamposObligatorios(user);
+    fireEvent.change(labelInput("Fecha y hora de preparación"), { target: { value: fmtDT(new Date(Date.now() - 60 * 1000)) } });
+    expect(screen.queryByText(/no puede ser futura/)).toBeNull();
+    expect(screen.queryByText(/anterior a hoy/)).toBeNull();
+    expect(screen.getByText("Guardar stock hijo").disabled).toBe(false);
+  });
+
+  test("día anterior -- bloqueada, con mensaje claro", async () => {
+    FLAG_MADRE_HIJO = true;
+    vialesParaTest = [madre()];
+    const user = userEvent.setup();
+    render(<TabStockViales catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} />);
+    await abrirFormHijo(user);
+    await completarCamposObligatorios(user);
+    fireEvent.change(labelInput("Fecha y hora de preparación"), { target: { value: fmtDT(new Date(Date.now() - DIA_MS)) } });
+    expect(await screen.findByText(/anterior a hoy/)).toBeTruthy();
+    expect(screen.getByText("Guardar stock hijo").disabled).toBe(true);
   });
 });

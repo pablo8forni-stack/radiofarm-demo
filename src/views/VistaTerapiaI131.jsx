@@ -5,6 +5,7 @@ import { TabStockViales } from "./terapiaI131/TabStockViales.jsx";
 import { TabResultadosCaptacion } from "./terapiaI131/TabResultadosCaptacion.jsx";
 import { TabAgendaI131 } from "./terapiaI131/TabAgendaI131.jsx";
 import { TabLoteDosisUnica } from "./terapiaI131/TabLoteDosisUnica.jsx";
+import { vialMadreHijoHabilitada } from "../helpers/flags.js";
 
 // "Stock de viales" (Parte A) y "Resultados %Captación" (Parte B) del
 // espacio de cálculo I-131 quedan gateados completo por accesoTerapiaI131 --
@@ -23,9 +24,12 @@ import { TabLoteDosisUnica } from "./terapiaI131/TabLoteDosisUnica.jsx";
 export function VistaTerapiaI131({ catalogo, usuario, esAdmin, onToast, onIrAAdministracion }) {
   const puedeVerStock = esAdmin || !!usuario.accesoTerapiaI131;
   const puedeVerAgenda = esAdmin || !!usuario.accesoAgendaI131;
+  // Stock madre/hijo (Etapa 3b-1, D6): nombre nuevo SOLO con la bandera
+  // prendida -- con la bandera apagada, la etiqueta queda idéntica a hoy.
+  const nombreStock = vialMadreHijoHabilitada() ? "Stock madre/hijo" : "Stock de viales";
   const TABS = [
     { id: "registros", label: "Registros" },
-    ...(puedeVerStock ? [{ id: "stock", label: "Stock de viales" }, { id: "captacion", label: "Resultados %Captación" }] : []),
+    ...(puedeVerStock ? [{ id: "stock", label: nombreStock }, { id: "captacion", label: "Resultados %Captación" }] : []),
     { id: "mibg", label: "MIBG" },
     ...(puedeVerAgenda ? [{ id: "agenda", label: "Agenda de turnos" }] : []),
   ];
@@ -35,7 +39,7 @@ export function VistaTerapiaI131({ catalogo, usuario, esAdmin, onToast, onIrAAdm
     <div className="flex flex-col gap-4">
       <div>
         <h2 className="text-base font-bold text-gray-800">Gestión I-131</h2>
-        <p className="text-xs text-gray-400 mt-0.5">Registros de dosis/estudios y stock de viales con cálculo de decaimiento</p>
+        <p className="text-xs text-gray-400 mt-0.5">Registros de dosis/estudios y {nombreStock.toLowerCase()} con cálculo de decaimiento</p>
       </div>
 
       {TABS.length > 1 && (

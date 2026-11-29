@@ -7,6 +7,7 @@ import { baldeDeTurno, remanenteBalde, promedioActividadSemana } from "../../hel
 import { esTipoMci } from "../../helpers/turnosI131.js";
 import { diaDeSemana } from "../../helpers/semanaI131.js";
 import { fmtF } from "../../helpers/formato.js";
+import { vialMadreHijoHabilitada } from "../../helpers/flags.js";
 
 // datetime-local necesita "YYYY-MM-DDTHH:mm" en hora LOCAL -- toISOString()
 // convierte a UTC primero y desfasa la hora mostrada en Argentina (UTC-3),
@@ -83,7 +84,9 @@ export function PedidoSemanalI131({ sedeId, semana, turnosSemana, onToast }) {
           AvisoGuiaNoOficial (DesgloseCalculo.jsx, Stock de viales): tiene
           que verse siempre, no sólo la primera vez que se abre el panel. */}
       <div className="bg-purple-100 border border-purple-200 rounded-xl px-4 py-3 text-xs text-purple-800 font-medium">
-        ⚠ Esto es una simulación: estima cuánto I-131 va a quedar disponible según lo que se espera recibir esta semana, menos lo ya agendado. No es material real -- para eso está "Stock de viales", con lo efectivamente recibido y registrado.
+        {/* Stock madre/hijo (Etapa 3b-1, D6): nombre nuevo SOLO con la
+            bandera prendida -- ver TabStockViales.jsx/VistaTerapiaI131.jsx. */}
+        ⚠ Esto es una simulación: estima cuánto I-131 va a quedar disponible según lo que se espera recibir esta semana, menos lo ya agendado. No es material real -- para eso está "{vialMadreHijoHabilitada() ? "Stock madre/hijo" : "Stock de viales"}", con lo efectivamente recibido y registrado.
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
