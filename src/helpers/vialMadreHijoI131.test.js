@@ -29,6 +29,22 @@ describe("construirPayloadMadreSolucion() -- categoria SIEMPRE 'terapeutico', gu
     expect("volumenAlicuota" in p).toBe(false);
     expect("volumenDiluyente" in p).toBe(false);
   });
+
+  // sedeNombre (29/11, bug real -- Etapa 3b-2a): VialDetalle.jsx#
+  // guardarExtraccion copia `sedeNombre: vial.sedeNombre` tal cual al
+  // armar una extracción nueva -- si el vial no lo tiene, el SDK de
+  // Firestore rechaza un `undefined` explícito ("Unsupported field
+  // value"). Opcional (ausente del doc si no se pasa, nunca `undefined`
+  // explícito) para no romper ningún llamador existente.
+  test("sedeNombre: ausente si no se pasa (nunca undefined explícito)", () => {
+    const p = construirPayloadMadreSolucion({ ...base, actividadCalibrada: 1000 });
+    expect("sedeNombre" in p).toBe(false);
+  });
+
+  test("sedeNombre: presente tal cual si se pasa", () => {
+    const p = construirPayloadMadreSolucion({ ...base, actividadCalibrada: 1000, sedeNombre: "FUESMEN Central" });
+    expect(p.sedeNombre).toBe("FUESMEN Central");
+  });
 });
 
 describe("construirPayloadMadreCapsula() -- categoria SIEMPRE 'terapeutico', SIN ningún campo de volumen", () => {
@@ -50,6 +66,19 @@ describe("construirPayloadMadreCapsula() -- categoria SIEMPRE 'terapeutico', SIN
       fechaCalibracion: new Date("2026-11-09T12:00:00"), actividadCalibrada: 100000, unidadActividadCalibrada: "uci",
     });
     expect(p.actividadCalibrada).toBe(100); // 100.000 µCi == 100 mCi
+  });
+
+  test("sedeNombre: ausente si no se pasa; presente tal cual si se pasa (29/11, bug real)", () => {
+    const sinNombre = construirPayloadMadreCapsula({
+      sedeId: "sede-a", usuarioEmail: "tec@test.local", lote: "C3", proveedor: "Lab",
+      fechaCalibracion: new Date("2026-11-09T12:00:00"), actividadCalibrada: 100,
+    });
+    expect("sedeNombre" in sinNombre).toBe(false);
+    const conNombre = construirPayloadMadreCapsula({
+      sedeId: "sede-a", usuarioEmail: "tec@test.local", lote: "C4", proveedor: "Lab",
+      fechaCalibracion: new Date("2026-11-09T12:00:00"), actividadCalibrada: 100, sedeNombre: "FUESMEN Central",
+    });
+    expect(conNombre.sedeNombre).toBe("FUESMEN Central");
   });
 });
 
@@ -92,6 +121,15 @@ describe("construirPayloadHijo() -- hijo SIEMPRE 'diagnostico', mlExtraidos == v
     expect("fecha" in hijo).toBe(false);
     expect("tipo" in preparacion).toBe(false);
     expect("hijoId" in preparacion).toBe(false);
+  });
+
+  test("sedeNombre (29/11, bug real): ausente en hijo Y preparación si no se pasa; presente en AMBOS si se pasa", () => {
+    const sinNombre = construirPayloadHijo({ ...base, actividadCalibrada: 90, actividadCalculada: 90, actividadMedida: 88 });
+    expect("sedeNombre" in sinNombre.hijo).toBe(false);
+    expect("sedeNombre" in sinNombre.preparacion).toBe(false);
+    const conNombre = construirPayloadHijo({ ...base, actividadCalibrada: 90, actividadCalculada: 90, actividadMedida: 88, sedeNombre: "FUESMEN Central" });
+    expect(conNombre.hijo.sedeNombre).toBe("FUESMEN Central");
+    expect(conNombre.preparacion.sedeNombre).toBe("FUESMEN Central");
   });
 });
 

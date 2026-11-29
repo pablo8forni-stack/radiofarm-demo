@@ -24,16 +24,30 @@ function aMCi(valor, unidad) {
 // recibía volumenAlicuota/volumenDiluyente por error de diseño; ya no los
 // acepta ni los emite -- firestore.rules nunca los exigió para un madre
 // sin madreId (sólo volumenInicial>0, confirmado leyendo la regla).
+// sedeNombre (29/11, bug real encontrado en prueba manual -- Etapa 3b-2a):
+// addActaI131Vial/guardarVial (TabStockViales.jsx, form legado) SIEMPRE lo
+// guarda (catalogo.sedes[usuario.sede]?.nombre); estos 3 constructores no
+// lo pedían, así que un madre/hijo/cápsula nuevo quedaba SIN el campo. El
+// problema real no es que falte en el doc (eso no rompe nada por sí
+// solo) -- es que VialDetalle.jsx#guardarExtraccion copia
+// `sedeNombre: vial.sedeNombre` tal cual al armar una extracción nueva, y
+// el SDK de Firestore rechaza un campo con valor `undefined` explícito
+// ("Unsupported field value: undefined") ANTES de llegar al servidor --
+// reproducido con cualquier vial (emulador o producción, no es un tema de
+// catálogo/entorno de prueba). Opcional (`sedeNombre` queda ausente del
+// doc si no se pasa, igual que antes) para no romper ningún llamador
+// existente que no lo tenga a mano.
 export function construirPayloadMadreSolucion({
   sedeId, usuarioEmail, lote, proveedor, fechaCalibracion,
   actividadCalibrada, unidadActividadCalibrada = "mci",
-  volumenInicial,
+  volumenInicial, sedeNombre,
 }) {
   return {
     sedeId, usuarioEmail, lote, proveedor, fechaCalibracion,
     categoria: "terapeutico", forma: "solucion",
     actividadCalibrada: aMCi(actividadCalibrada, unidadActividadCalibrada),
     volumenInicial,
+    ...(sedeNombre != null ? { sedeNombre } : {}),
   };
 }
 
@@ -42,11 +56,13 @@ export function construirPayloadMadreSolucion({
 export function construirPayloadMadreCapsula({
   sedeId, usuarioEmail, lote, proveedor, fechaCalibracion,
   actividadCalibrada, unidadActividadCalibrada = "mci",
+  sedeNombre,
 }) {
   return {
     sedeId, usuarioEmail, lote, proveedor, fechaCalibracion,
     categoria: "terapeutico", forma: "capsula",
     actividadCalibrada: aMCi(actividadCalibrada, unidadActividadCalibrada),
+    ...(sedeNombre != null ? { sedeNombre } : {}),
   };
 }
 
@@ -63,6 +79,7 @@ export function construirPayloadHijo({
   volumenAlicuota, volumenDiluyente,
   actividadCalculada, unidadActividadCalculada = "mci",
   actividadMedida, unidadActividadMedida = "mci",
+  sedeNombre,
 }) {
   const volumenInicial = volumenTotalDilucion(volumenAlicuota, volumenDiluyente);
   return {
@@ -71,12 +88,14 @@ export function construirPayloadHijo({
       categoria: "diagnostico", forma: "solucion",
       actividadCalibrada: aMCi(actividadCalibrada, unidadActividadCalibrada),
       volumenAlicuota, volumenDiluyente, volumenInicial,
+      ...(sedeNombre != null ? { sedeNombre } : {}),
     },
     preparacion: {
       sedeId, usuarioEmail,
       viales: [{ vialId: madreId, mlExtraidos: volumenAlicuota }],
       actividadCalculada: aMCi(actividadCalculada, unidadActividadCalculada),
       actividadMedida: aMCi(actividadMedida, unidadActividadMedida),
+      ...(sedeNombre != null ? { sedeNombre } : {}),
     },
   };
 }

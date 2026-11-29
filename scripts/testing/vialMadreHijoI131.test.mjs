@@ -9,7 +9,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { doc, getDoc, setDoc } from "firebase/firestore";
 import { PERSONAS, SEDE_A, db, loguearComo, prepararFixturesGlobales, cerrarConexiones } from "./fixtures.mjs";
-import { altaStockMadre, prepararHijo, usarCapsula, anularActaTransaction } from "../../src/services/firestore/actas.js";
+import { altaStockMadre, prepararHijo, usarCapsula, anularActaTransaction, addActaI131Extraccion } from "../../src/services/firestore/actas.js";
 import { construirPayloadMadreSolucion, construirPayloadMadreCapsula, construirPayloadHijo } from "../../src/helpers/vialMadreHijoI131.js";
 import { setSedeAuditando } from "../../src/services/auth.js";
 import { calcularDesglosePorVial } from "../../src/helpers/decaimientoI131.js";
@@ -28,9 +28,12 @@ before(async () => {
 });
 after(cerrarConexiones);
 
+// sedeNombre (29/11, bug real) -- "FUESMEN Central" es el nombre real de
+// SEDE_A en el catálogo (ver fixtures.mjs/seedEmulador.mjs, mismo valor
+// que usan los otros tipos de acta de este archivo).
 function datosMadreSolucion(overrides = {}) {
   return construirPayloadMadreSolucion({
-    sedeId: SEDE_A, usuarioEmail: PERSONAS.admin.email, lote: `MADRE-${Date.now()}-${Math.random()}`, proveedor: "IPEN",
+    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", usuarioEmail: PERSONAS.admin.email, lote: `MADRE-${Date.now()}-${Math.random()}`, proveedor: "IPEN",
     fechaCalibracion: new Date(), actividadCalibrada: 1000,
     volumenInicial: 100, // volumen RECIBIDO (corrección Etapa 3b-1) -- no alícuota/diluyente, eso es del hijo
     ...overrides,
@@ -38,7 +41,7 @@ function datosMadreSolucion(overrides = {}) {
 }
 function datosHijo(madreId, overrides = {}) {
   return construirPayloadHijo({
-    sedeId: SEDE_A, usuarioEmail: PERSONAS.admin.email, lote: `HIJO-${Date.now()}-${Math.random()}`, madreId,
+    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", usuarioEmail: PERSONAS.admin.email, lote: `HIJO-${Date.now()}-${Math.random()}`, madreId,
     fechaCalibracion: new Date(), actividadCalibrada: 90,
     volumenAlicuota: 0.5, volumenDiluyente: 50,
     actividadCalculada: 90, actividadMedida: 88,
@@ -96,6 +99,109 @@ test("prepararHijo (servicio real, flujo 'Preparar stock hijo' de la pantalla): 
   // (actividadCalibrada/volumenInicial)*alícuota = (1000/100)*0.5 = 5.
   assert.ok(Math.abs(prepSnap.data().actividadCalculada - 5) < 0.01);
   assert.equal(prepSnap.data().actividadMedida, actividadMedida);
+});
+
+// Bug real (29/11, encontrado en prueba manual de Etapa 3b-2a): un madre/
+// hijo/cápsula sin `sedeNombre` hace que VialDetalle.jsx#guardarExtraccion
+// (que copia `sedeNombre: vial.sedeNombre` tal cual) mande un
+// `sedeNombre: undefined` EXPLÍCITO -- el SDK de Firestore lo rechaza
+// client-side, ANTES de llegar al servidor (mismo error en el emulador
+// que en producción real, no es un tema de catálogo de prueba). Este
+// test reproduce el camino EXACTO de VialDetalle.jsx -- helper propio en
+// vez de importar el componente (esto es un script .mjs de Node, no un
+// test de React) -- y confirma que el fix (sedeNombre ahora opcional en
+// los 3 constructores) lo resuelve.
+function extraccionComoVialDetalle(vial, { ml, actividadCalculada, actividadMedida }) {
+  // Mismo payload exacto que VialDetalle.jsx:218-227 (post-fix: spread
+  // condicional de sedeNombre, nunca un undefined explícito).
+  return addActaI131Extraccion({
+    sedeId: vial.sedeId,
+    ...(vial.sedeNombre != null ? { sedeNombre: vial.sedeNombre } : {}),
+    viales: [{ vialId: vial.id, mlExtraidos: ml }],
+    actividadCalculada, actividadMedida,
+    usuarioNombre: PERSONAS.admin.nombre, usuarioEmail: PERSONAS.admin.email, observacion: "",
+  });
+}
+
+test("BUG REAL reproducido: madre SIN sedeNombre -- la extracción de paciente rechaza con 'Unsupported field value: undefined'", async () => {
+  await loguearComo(PERSONAS.admin);
+  // A propósito SIN sedeNombre -- simula el estado de los 3 constructores
+  // ANTES del fix (o cualquier llamador que lo omita).
+  const madreId = await altaStockMadre(construirPayloadMadreSolucion({
+    sedeId: SEDE_A, usuarioEmail: PERSONAS.admin.email, lote: `MADRE-SINNOMBRE-${Date.now()}`, proveedor: "IPEN",
+    fechaCalibracion: new Date(), actividadCalibrada: 1000, volumenInicial: 100,
+  }));
+  const madreSnap = await getDoc(doc(db, "actas", madreId));
+  const madre = { id: madreId, ...madreSnap.data() };
+  assert.equal(madre.sedeNombre, undefined, "control: el madre de este test NO tiene sedeNombre");
+
+  // addActaI131Extraccion (actas.js) hace batch.set() con el payload tal
+  // cual -- SIN el spread condicional (ese fix vive en VialDetalle.jsx,
+  // que no podemos importar acá) esto reproduce el error real pasando
+  // sedeNombre crudo, como hacía el código ANTES del fix de VialDetalle.jsx.
+  // async () =>, no () => -- addActaI131Extraccion (actas.js) NO es async;
+  // batch.set() tira SÍNCRONO con un campo undefined explícito, antes de
+  // devolver ninguna promise. assert.rejects necesita que la función que le
+  // pasan DEVUELVA una promise para poder esperarla -- envuelta en una
+  // arrow async, ese throw síncrono se convierte en el rechazo de la
+  // arrow misma, que es lo que assert.rejects sabe inspeccionar. Sin este
+  // envoltorio, el throw síncrono escapaba crudo y tiraba abajo el test en
+  // vez de quedar atrapado por la aserción (hallado 29/11 corriendo
+  // test:emulator completo).
+  await assert.rejects(
+    async () => addActaI131Extraccion({
+      sedeId: madre.sedeId, sedeNombre: madre.sedeNombre, // undefined explícito -- el bug real
+      viales: [{ vialId: madre.id, mlExtraidos: 1 }],
+      actividadCalculada: 100, actividadMedida: 98,
+      usuarioNombre: PERSONAS.admin.nombre, usuarioEmail: PERSONAS.admin.email, observacion: "",
+    }),
+    /invalid data|undefined/i
+  );
+});
+
+test("FIX confirmado: madre CON sedeNombre (construirPayloadMadreSolucion) -- la extracción de paciente se guarda sin error", async () => {
+  await loguearComo(PERSONAS.admin);
+  const madreId = await altaStockMadre(datosMadreSolucion());
+  const madreSnap = await getDoc(doc(db, "actas", madreId));
+  const madre = { id: madreId, ...madreSnap.data() };
+  assert.equal(madre.sedeNombre, "FUESMEN Central");
+
+  // addActaI131Extraccion (actas.js) no devuelve la ref (batch.commit()
+  // resuelve a undefined, mismo límite que addActaI131Vial) -- alcanza
+  // con que NO rechace para confirmar el fix; el contenido exacto del
+  // doc ya está cubierto por los tests de construirPayloadHijo/
+  // MadreSolucion (vitest).
+  await extraccionComoVialDetalle(madre, { ml: 1, actividadCalculada: 100, actividadMedida: 98 });
+});
+
+test("FIX confirmado: hijo CON sedeNombre (construirPayloadHijo) -- extracción de paciente sobre el HIJO se guarda sin error", async () => {
+  await loguearComo(PERSONAS.admin);
+  const madreId = await altaStockMadre(datosMadreSolucion());
+  const { hijo, preparacion } = datosHijo(madreId);
+  const { hijoId } = await prepararHijo({ hijo, preparacion });
+  const hijoSnap = await getDoc(doc(db, "actas", hijoId));
+  const hijoDoc = { id: hijoId, ...hijoSnap.data() };
+  assert.equal(hijoDoc.sedeNombre, "FUESMEN Central");
+
+  // Extracción de PACIENTE normal sobre el hijo (no la preparación) --
+  // mismo flujo que "+ Nueva extracción" de VialDetalle.jsx sobre
+  // cualquier vial, acá ejercitado sobre un hijo real.
+  await extraccionComoVialDetalle(hijoDoc, { ml: 0.1, actividadCalculada: 10, actividadMedida: 9.8 });
+});
+
+test("usarCapsula NO está afectado por este bug -- nunca copia vial.sedeNombre (confirmado leyendo el código)", async () => {
+  await loguearComo(PERSONAS.admin);
+  // Cápsula SIN sedeNombre a propósito (mismo estado que antes del fix) --
+  // usarCapsula no lo necesita, nunca lo lee del vial.
+  const capsulaId = await altaStockMadre(construirPayloadMadreCapsula({
+    sedeId: SEDE_A, usuarioEmail: PERSONAS.admin.email, lote: `CAPSULA-SINNOMBRE-${Date.now()}`, proveedor: "Lab",
+    fechaCalibracion: new Date("2026-11-09T12:00:00"), actividadCalibrada: 100,
+  }));
+  const r = await usarCapsula(capsulaId, {
+    fechaAdministracion: "2026-11-09", actividadMedida: 98, unidadActividadMedida: "mci",
+    sedeId: SEDE_A, usuarioEmail: PERSONAS.admin.email,
+  });
+  assert.equal(r.intentoNro, "1");
 });
 
 // Regla de negocio confirmada por Pablo (28/11, revisión de Etapa 3a): la

@@ -207,7 +207,7 @@ async function main() {
     existentesMadreHijo++;
   } else {
     madreSolucionId = await altaStockMadre(construirPayloadMadreSolucion({
-      sedeId: SEDE_A, usuarioEmail: PERSONAS.admin.email, lote: loteMadreSolucion, proveedor: "IPEN",
+      sedeId: SEDE_A, sedeNombre: "FUESMEN Central", usuarioEmail: PERSONAS.admin.email, lote: loteMadreSolucion, proveedor: "IPEN",
       fechaCalibracion: fechaCalibracionHoy, actividadCalibrada: 1000,
       volumenInicial: 100.61, // volumen RECIBIDO (corrección Etapa 3b-1) -- no alícuota/diluyente, eso es del hijo
     }));
@@ -219,7 +219,7 @@ async function main() {
     existentesMadreHijo++;
   } else {
     await altaStockMadre(construirPayloadMadreCapsula({
-      sedeId: SEDE_A, usuarioEmail: PERSONAS.admin.email, lote: loteMadreCapsula, proveedor: "Lab Nuclear",
+      sedeId: SEDE_A, sedeNombre: "FUESMEN Central", usuarioEmail: PERSONAS.admin.email, lote: loteMadreCapsula, proveedor: "Lab Nuclear",
       fechaCalibracion: fechaCalibracionHoy, actividadCalibrada: 100,
     }));
     nuevosMadreHijo++;
@@ -230,7 +230,7 @@ async function main() {
     existentesMadreHijo++;
   } else {
     const { hijo, preparacion } = construirPayloadHijo({
-      sedeId: SEDE_A, usuarioEmail: PERSONAS.admin.email, lote: loteHijo, madreId: madreSolucionId,
+      sedeId: SEDE_A, sedeNombre: "FUESMEN Central", usuarioEmail: PERSONAS.admin.email, lote: loteHijo, madreId: madreSolucionId,
       fechaCalibracion: fechaCalibracionHoy,
       actividadCalibrada: 90, volumenAlicuota: 0.5, volumenDiluyente: 50,
       actividadCalculada: 90, actividadMedida: 88,
