@@ -54,6 +54,17 @@ export const diasV = (f) => {
   return Math.ceil((new Date(f + "T00:00:00") - h) / 86400000);
 };
 
+// Días enteros ENTRE dos fechas "YYYY-MM-DD" (fechaB - fechaA) -- mismo
+// truco que diasV de arriba ("T00:00:00" fuerza el parseo en horario LOCAL,
+// nunca UTC; sin eso, new Date("2026-11-09") cae a las 00:00 UTC, que en
+// Argentina -UTC-3- ya es el día anterior). Pensada para stock madre/hijo
+// I-131 (cápsula, D11): diferenciaDias(fechaEtiqueta, fechaAdministracion).
+export const diferenciaDias = (fechaA, fechaB) => {
+  const a = new Date(`${fechaA}T00:00:00`);
+  const b = new Date(`${fechaB}T00:00:00`);
+  return Math.round((b - a) / 86400000);
+};
+
 // Fecha de un doc de Firestore (Timestamp o ISO) a "YYYY-MM-DD" en horario local.
 export const fmtFechaISO = (fecha) => {
   if (!fecha) return "";

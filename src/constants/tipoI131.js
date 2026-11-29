@@ -34,6 +34,17 @@ export const CATEGORIA_VIAL_LABEL = {
 };
 export const categoriaVial = (v) => v.categoria || "terapeutico";
 
+// Stock madre/hijo I-131 (28/11, plan madre/hijo, Etapa 3b-1) -- un vial
+// "legado" es cualquiera cargado ANTES de este sistema: nunca tiene el
+// campo `forma` (ni 'solucion' ni 'capsula'), porque firestore.rules lo
+// dejó opcional a propósito para no migrar nada (Etapa 1). Todo lo nuevo
+// (madre, hijo, cápsula) SIEMPRE lo tiene -- confirmado leyendo los 3
+// constructores de vialMadreHijoI131.js. `forma: ''` (string vacío, caso
+// de borde improbable pero real si algún día alguien manda el campo vacío
+// por error) también cuenta como legado -- `!v.forma` es falsy para
+// cualquier string vacío, no sólo para `undefined`.
+export const esVialLegado = (v) => !v.forma;
+
 // Control de secuencia de %Captación (Parte C) -- 3 momentos fijos por
 // dosis, en orden. "48h" es el último posible: sólo al guardarlo se ofrece
 // "Finalizar seguimiento". Compartido entre TabResultadosCaptacion.jsx (la

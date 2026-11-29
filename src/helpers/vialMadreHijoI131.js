@@ -1,0 +1,103 @@
+// Constructores de payload para stock madre/hijo I-131 (28/11, plan
+// madre/hijo, Etapa 3a) -- funciones PURAS (sin Firestore, sin throw por
+// motivos de negocio: eso es trabajo del servicio, no de acá). El único
+// trabajo que hacen además de armar la forma del documento es la
+// conversión de unidad: SIEMPRE devuelven actividadCalibrada/
+// actividadCalculada/actividadMedida en mCi y volúmenes en mL, aunque el
+// selector de pantalla esté en µCi -- la cota de ±50% de firestore.rules
+// (Etapa 1b) asume esa unidad (ver TabStockViales.jsx:401, VialDetalle.
+// jsx:171/185), así que una conversión salteada ahí rompería esa cota en
+// silencio.
+import { microCiAMCi, volumenTotalDilucion } from "./unidadesI131.js";
+
+function aMCi(valor, unidad) {
+  return unidad === "uci" ? microCiAMCi(valor) : valor;
+}
+
+// Stock madre, forma 'solucion' -- SIEMPRE categoria 'terapeutico' (no es
+// un parámetro: forzarlo acá, en un solo lugar, evita que un llamador se
+// olvide). Corrección de modelo (Etapa 3b-1, revisión de Pablo): un stock
+// madre es LO QUE LLEGA -- vuelumenInicial es el volumen RECIBIDO, tal
+// cual se tipea, NUNCA calculado desde alícuota+diluyente (eso es la
+// dilución, que pertenece sólo al stock HIJO -- ver construirPayloadHijo
+// más abajo, que sigue usando volumenTotalDilucion). Antes esta función
+// recibía volumenAlicuota/volumenDiluyente por error de diseño; ya no los
+// acepta ni los emite -- firestore.rules nunca los exigió para un madre
+// sin madreId (sólo volumenInicial>0, confirmado leyendo la regla).
+export function construirPayloadMadreSolucion({
+  sedeId, usuarioEmail, lote, proveedor, fechaCalibracion,
+  actividadCalibrada, unidadActividadCalibrada = "mci",
+  volumenInicial,
+}) {
+  return {
+    sedeId, usuarioEmail, lote, proveedor, fechaCalibracion,
+    categoria: "terapeutico", forma: "solucion",
+    actividadCalibrada: aMCi(actividadCalibrada, unidadActividadCalibrada),
+    volumenInicial,
+  };
+}
+
+// Stock madre, forma 'capsula' -- SIN ningún campo de volumen (firestore.
+// rules lo prohíbe explícitamente para esta forma, Etapa 1).
+export function construirPayloadMadreCapsula({
+  sedeId, usuarioEmail, lote, proveedor, fechaCalibracion,
+  actividadCalibrada, unidadActividadCalibrada = "mci",
+}) {
+  return {
+    sedeId, usuarioEmail, lote, proveedor, fechaCalibracion,
+    categoria: "terapeutico", forma: "capsula",
+    actividadCalibrada: aMCi(actividadCalibrada, unidadActividadCalibrada),
+  };
+}
+
+// Stock hijo + su preparación -- SIEMPRE categoria 'diagnostico' (D14,
+// forzado acá igual que 'terapeutico' arriba). mlExtraidos de la
+// preparación == volumenAlicuota del hijo, siempre (la regla lo exige,
+// firestore.rules). Devuelve { hijo, preparacion } SIN tipo/fecha/hijoId
+// -- esos 3 campos los pone el servicio (prepararHijo, actas.js) al
+// escribir, mismo criterio que addActaI131Vial/addActaI131Extraccion ya
+// usan con tipo/fecha.
+export function construirPayloadHijo({
+  sedeId, usuarioEmail, lote, madreId, fechaCalibracion,
+  actividadCalibrada, unidadActividadCalibrada = "mci",
+  volumenAlicuota, volumenDiluyente,
+  actividadCalculada, unidadActividadCalculada = "mci",
+  actividadMedida, unidadActividadMedida = "mci",
+}) {
+  const volumenInicial = volumenTotalDilucion(volumenAlicuota, volumenDiluyente);
+  return {
+    hijo: {
+      sedeId, usuarioEmail, lote, madreId, fechaCalibracion,
+      categoria: "diagnostico", forma: "solucion",
+      actividadCalibrada: aMCi(actividadCalibrada, unidadActividadCalibrada),
+      volumenAlicuota, volumenDiluyente, volumenInicial,
+    },
+    preparacion: {
+      sedeId, usuarioEmail,
+      viales: [{ vialId: madreId, mlExtraidos: volumenAlicuota }],
+      actividadCalculada: aMCi(actividadCalculada, unidadActividadCalculada),
+      actividadMedida: aMCi(actividadMedida, unidadActividadMedida),
+    },
+  };
+}
+
+// Uso de stock hijo cápsula -- actividadCalculada ya llega resuelta (D8/
+// D11: valor oficial, corregido por decaimiento si hizo falta -- ver
+// calcularCapsulaOficial, capsulaI131.js) desde el servicio, nunca se
+// recalcula acá. SIN mlExtraidos (la regla lo prohíbe para este caso,
+// Etapa 1): viales lleva un solo elemento con sólo vialId.
+export function construirPayloadUsoCapsula({
+  sedeId, usuarioEmail, vialId,
+  actividadCalculada,
+  actividadMedida, unidadActividadMedida = "mci",
+  actividadEtiqueta, fechaEtiqueta, fechaAdministracionCapsula, diasDiferencia,
+}) {
+  return {
+    sedeId, usuarioEmail,
+    viales: [{ vialId }],
+    usoCapsulaDe: vialId,
+    actividadCalculada,
+    actividadMedida: aMCi(actividadMedida, unidadActividadMedida),
+    actividadEtiqueta, fechaEtiqueta, fechaAdministracionCapsula, diasDiferencia,
+  };
+}

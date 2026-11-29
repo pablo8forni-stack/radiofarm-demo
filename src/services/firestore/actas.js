@@ -1,8 +1,10 @@
 import { collection, doc, getDoc, getDocs, onSnapshot, orderBy, limit, query, runTransaction, setDoc, where, serverTimestamp, writeBatch } from "firebase/firestore";
 import { db } from "../../firebase.js";
 import { conMensajeDeContingencia } from "../../helpers/erroresRed.js";
-import { hoy } from "../../helpers/formato.js";
+import { hoy, fmtFechaISO } from "../../helpers/formato.js";
 import { normalizarLoteSeisDigitos } from "../../helpers/lote.js";
+import { calcularCapsulaOficial } from "../../helpers/capsulaI131.js";
+import { construirPayloadUsoCapsula } from "../../helpers/vialMadreHijoI131.js";
 
 const actasCol = collection(db, "actas");
 const generadoresCol = collection(db, "generadoresVistos");
@@ -436,6 +438,104 @@ export function addActaI131Extraccion(data) {
   return batch.commit();
 }
 
+// Stock madre/hijo I-131 (28/11, plan madre/hijo, Etapa 3a) -- alta de un
+// stock madre (solución o cápsula). Escritura idéntica a addActaI131Vial
+// (mismo batch de 1 doc, tipo i131_vial) -- implementación propia, en vez
+// de delegar, SOLO para poder devolver el id del doc creado (prepararHijo
+// lo necesita para armar madreId); addActaI131Vial no se toca porque su
+// valor de retorno hoy no lo usa ningún llamador (TabStockViales.jsx sólo
+// espera que termine) y no hace falta arriesgar ese cambio ahí.
+export function altaStockMadre(data) {
+  const ref = doc(actasCol);
+  const batch = writeBatch(db);
+  batch.set(ref, { ...data, tipo: "i131_vial", fecha: serverTimestamp() });
+  return batch.commit().then(() => ref.id);
+}
+
+// prepararHijo: UN writeBatch que crea el stock hijo (id nuevo,
+// doc(actasCol)) y su preparación (id determinístico prep_<hijoId>) --
+// nunca uno sin el otro, mismo patrón de atomicidad que ya usa
+// administrarLoteDosisUnicaTransaction para lote+ficha, pero con batch en
+// vez de transacción (no hace falta leer nada antes de escribir: el id del
+// hijo es nuevo, no hay intento secuencial que resolver). `hijo`/
+// `preparacion` vienen de construirPayloadHijo (vialMadreHijoI131.js) --
+// este servicio sólo les pone tipo/fecha/hijoId, igual que
+// addActaI131Vial/addActaI131Extraccion ya hacen con tipo/fecha.
+export function prepararHijo({ hijo, preparacion }) {
+  const hijoRef = doc(actasCol);
+  const prepRef = doc(actasCol, `prep_${hijoRef.id}`);
+  const batch = writeBatch(db);
+  batch.set(hijoRef, { ...hijo, tipo: "i131_vial", fecha: serverTimestamp() });
+  batch.set(prepRef, { ...preparacion, tipo: "i131_extraccion", hijoId: hijoRef.id, fecha: serverTimestamp() });
+  return batch.commit().then(() => ({ hijoId: hijoRef.id, prepId: prepRef.id }));
+}
+
+// usarCapsula: mismo esquema de intento secuencial 1..5 que
+// administrarLoteDosisUnicaTransaction (mibgLotes.js) ya usa para MIBG/
+// Lutecio-177 -- id determinístico `capsula_${vialId}_${n}`, se busca el
+// primer intento SIN acta creada todavía, verificando de paso que ningún
+// intento anterior siga activo (existe y no anulado). A diferencia de esa
+// función, acá NO hay ficha de paciente que resolver -- el uso de la
+// cápsula es una extracción más (como cualquier i131_extraccion), la
+// ficha/nombre/DNI del paciente viven en el acta de dosis que se vincula
+// DESPUÉS por extraccionId (D13, ya confirmado sin cambio de reglas).
+// Regla de negocio confirmada por Pablo (28/11, revisión): la actividad y
+// la fecha de la ETIQUETA son las YA cargadas en el ingreso del madre
+// cápsula (actividadCalibrada/fechaCalibracion) -- NUNCA se vuelven a
+// tipear acá. Se leen DEL VIAL dentro de la MISMA transacción (mismo
+// tx.get ya usado para chequear forma/anulación), así que
+// calcularCapsulaOficial también corre adentro, y si bloquea
+// (diasDiferencia < 0) se tira el error ANTES de cualquier tx.set --
+// ninguna escritura queda a mitad de camino.
+// fmtFechaISO (formato.js) convierte el Timestamp guardado a "YYYY-MM-DD"
+// en horario LOCAL (getFullYear/getMonth/getDate, nunca UTC) -- mismo
+// anti-corrimiento que diasV/diferenciaDias; verificado que
+// fechaCalibracion se guarda como Date/Timestamp (TabStockViales.jsx:283,
+// `new Date(formVial.fechaCalibracion)` sobre un <input type=
+// "datetime-local">, sin sufijo de zona -- se interpreta en horario LOCAL
+// al crear el Date, y fmtFechaISO lo vuelve a leer con los mismos
+// getters locales, así que el día no se corre en ninguna de las 2 puntas).
+const CAP_INTENTOS_CAPSULA = 5;
+
+export function usarCapsula(vialId, datos) {
+  const { fechaAdministracion, actividadMedida, unidadActividadMedida, sedeId, usuarioEmail } = datos;
+  return conMensajeDeContingencia(() =>
+    runTransaction(db, async (tx) => {
+      const vialSnap = await tx.get(doc(actasCol, vialId));
+      if (!vialSnap.exists()) throw new Error("Este stock de cápsula no existe.");
+      const vial = vialSnap.data();
+      if (vial.forma !== "capsula") throw new Error("Este vial no es un stock de cápsula.");
+      const anulaVialSnap = await tx.get(doc(actasCol, `anula_${vialId}`));
+      if (anulaVialSnap.exists()) throw new Error("Esta cápsula fue anulada -- no se puede usar.");
+
+      const actividadEtiqueta = vial.actividadCalibrada;
+      const fechaEtiqueta = fmtFechaISO(vial.fechaCalibracion);
+      const oficial = calcularCapsulaOficial({ actividadEtiqueta, fechaEtiqueta, fechaAdministracion });
+      if (oficial.bloqueado) {
+        throw new Error("La fecha de administración no puede ser anterior a la fecha de la etiqueta de la cápsula.");
+      }
+      const payloadUso = construirPayloadUsoCapsula({
+        sedeId, usuarioEmail, vialId,
+        actividadCalculada: oficial.actividadOficial,
+        actividadMedida, unidadActividadMedida,
+        actividadEtiqueta, fechaEtiqueta, fechaAdministracionCapsula: fechaAdministracion, diasDiferencia: oficial.diasDiferencia,
+      });
+
+      for (let n = 1; n <= CAP_INTENTOS_CAPSULA; n++) {
+        const usoRef = doc(actasCol, `capsula_${vialId}_${n}`);
+        const usoSnap = await tx.get(usoRef);
+        if (!usoSnap.exists()) {
+          tx.set(usoRef, { ...payloadUso, tipo: "i131_extraccion", intentoNro: String(n), fecha: serverTimestamp() });
+          return { id: usoRef.id, intentoNro: String(n) };
+        }
+        const anulaUsoSnap = await tx.get(doc(actasCol, `anula_${usoRef.id}`));
+        if (!anulaUsoSnap.exists()) throw new Error("Esta cápsula ya fue usada -- no se puede volver a usar.");
+      }
+      throw new Error("Esta cápsula ya tuvo demasiadas correcciones de uso -- contactá soporte.");
+    })
+  );
+}
+
 // Resultado de %Captación (espacio de cálculo, Parte B) -- vinculado por
 // dosisActaId al registro original de Captación/Centellograma/Captación y
 // Centellograma (mismo patrón que dosisActaId ya usa para vincular un
@@ -530,10 +630,32 @@ export function addActaElucion(data, esPrimeraVez) {
 // `undefined` crudo, mismo motivo que pacienteDni en datosFichaUsada más
 // arriba. Va en LOS DOS tx.set (acta y ficha) para que ambos marcadores de
 // anulación lleven el mismo dato, igual que ya pasa con motivo.
+// D1 (stock madre/hijo, 28/11, Etapa 3a): una preparación (i131_extraccion
+// con hijoId) nunca se anula sola -- firestore.rules ya la rechaza
+// (anulaCascadaMadreHijo, Etapa 1), esto corta ACÁ para devolver un error
+// claro en vez de un permission-denied crudo. Hay que anular el stock
+// hijo completo (ver más abajo: arrastra su preparación en la misma
+// transacción). D9 (madre con hijos activos) NO se bloquea acá -- sin
+// forma barata de listar los hijos de un madre sin índice nuevo, queda
+// como excepción sólo-cliente documentada en el plan (juicio humano).
 export function anularActaTransaction(acta, motivo, usuario, tipoAnulacion) {
+  if (acta.tipo === "i131_extraccion" && acta.hijoId) {
+    return Promise.reject(new Error("No se puede anular la preparación de un stock hijo por separado -- anulá el stock hijo completo."));
+  }
   const anulacionRef = doc(actasCol, `anula_${acta.id}`);
   const fichaAnulaRef = acta.pacienteFicha && acta.fichaIntentoNro
     ? anulaFichaRef(acta.sedeId, acta.pacienteFicha, acta.fichaIntentoNro)
+    : null;
+  // D1, sentido hijo -> preparación: anular un stock hijo (i131_vial con
+  // madreId) arrastra, en la MISMA transacción, la anulación de su
+  // preparación (id determinístico prep_<hijoId>, igual que fichaAnulaRef
+  // arrastra la ficha). Un madre (sin madreId) NUNCA arrastra a sus hijos
+  // (D10) -- por eso este chequeo es sólo 'i131_vial' + 'madreId', nunca al
+  // revés. Un uso de cápsula (i131_extraccion con usoCapsulaDe, sin
+  // hijoId) no entra en ninguna de las 2 ramas -- se anula como cualquier
+  // extracción, sin arrastrar nada.
+  const prepAnulaRef = acta.tipo === "i131_vial" && acta.madreId
+    ? doc(actasCol, `anula_prep_${acta.id}`)
     : null;
   return conMensajeDeContingencia(() =>
     runTransaction(db, async (tx) => {
@@ -551,6 +673,14 @@ export function anularActaTransaction(acta, motivo, usuario, tipoAnulacion) {
         // (línea 299), sin el 'anula_' inicial.
         tx.set(fichaAnulaRef, {
           tipo: "anulacion", anulaId: `ficha_${acta.sedeId}_${acta.pacienteFicha}_${acta.fichaIntentoNro}`, sedeId: acta.sedeId,
+          fecha: serverTimestamp(), motivo,
+          ...(tipoAnulacion ? { tipoAnulacion } : {}),
+          usuarioNombre: usuario.nombre, usuarioEmail: usuario.email,
+        });
+      }
+      if (prepAnulaRef) {
+        tx.set(prepAnulaRef, {
+          tipo: "anulacion", anulaId: `prep_${acta.id}`, sedeId: acta.sedeId,
           fecha: serverTimestamp(), motivo,
           ...(tipoAnulacion ? { tipoAnulacion } : {}),
           usuarioNombre: usuario.nombre, usuarioEmail: usuario.email,

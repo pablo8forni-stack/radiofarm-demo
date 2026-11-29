@@ -9,8 +9,11 @@
 import { setDoc, getDoc, collection, getDocs, query, where } from "firebase/firestore";
 import { db } from "../../src/firebase.js";
 import { PERSONAS, SEDE_A, loguearComo, prepararFixturesGlobales, cerrarConexiones } from "./fixtures.mjs";
-import { fichaUsadaRef, anulaFichaRef, addActaElucion, anularActaTransaction } from "../../src/services/firestore/actas.js";
+import { fichaUsadaRef, anulaFichaRef, addActaElucion, anularActaTransaction, altaStockMadre, prepararHijo } from "../../src/services/firestore/actas.js";
 import { addEstudio } from "../../src/services/firestore/estudios.js";
+import { setSedeAuditando } from "../../src/services/auth.js";
+import { hoy } from "../../src/helpers/formato.js";
+import { construirPayloadMadreSolucion, construirPayloadMadreCapsula, construirPayloadHijo } from "../../src/helpers/vialMadreHijoI131.js";
 
 // Guarda obligatoria: si FIRESTORE_EMULATOR_HOST no está, abortar ANTES de
 // escribir nada -- este chequeo tiene que pasar primero porque
@@ -175,7 +178,69 @@ async function main() {
     });
   }
 
-  console.log("Listo. Estudios:", ESTUDIOS_PRODUCCION.length, "-- fichas: 1 anulada (N° 9000001), 1 vigente (N° 9000002) -- eluciones: lote A (anulada+recarga), lote B (vigente+2 normales), lote C (viejo).");
+  console.log("Sembrando stock madre/hijo I-131 en SEDE_A (Etapa 2, plan madre/hijo)...");
+  // admin: isAdmin() implica tieneAccesoI131(), sin necesitar tocar el rol
+  // de tecnicoA (accesoTerapiaI131 no está seteado para él en
+  // prepararFixturesGlobales, y no hace falta mutarlo acá sólo para esta
+  // semilla). setSedeAuditando es obligatorio para que admin pueda LEER
+  // (list) las actas de SEDE_A -- la regla de lectura exige sedeAuditando
+  // seteado e igual a la sede consultada, aun para admin (firestore.
+  // rules, allow read de /actas/{actaId}); sin esto, buscarVialPorLote de
+  // abajo rechaza con permission-denied (confirmado corriendo el script).
+  await loguearComo(PERSONAS.admin);
+  await setSedeAuditando(PERSONAS.admin.email, SEDE_A);
+  // Idempotente por `lote` (igual criterio que yaExisteElucionDeLote
+  // arriba) -- i131_vial no tiene índice propio por lote, se filtra en
+  // memoria sobre los viales de la sede (volumen de semilla, chico).
+  async function buscarVialPorLote(lote) {
+    const snap = await getDocs(query(collection(db, "actas"), where("tipo", "==", "i131_vial"), where("sedeId", "==", SEDE_A)));
+    return snap.docs.find((d) => d.data().lote === lote) || null;
+  }
+  const fechaCalibracionHoy = new Date(`${hoy()}T12:00:00`); // mismo anti-corrimiento que diasV/diferenciaDias (formato.js)
+  let nuevosMadreHijo = 0, existentesMadreHijo = 0;
+
+  const loteMadreSolucion = "I131-MADRE-SOLUCION-SEMILLA";
+  const madreSolucionExistente = await buscarVialPorLote(loteMadreSolucion);
+  let madreSolucionId;
+  if (madreSolucionExistente) {
+    madreSolucionId = madreSolucionExistente.id;
+    existentesMadreHijo++;
+  } else {
+    madreSolucionId = await altaStockMadre(construirPayloadMadreSolucion({
+      sedeId: SEDE_A, usuarioEmail: PERSONAS.admin.email, lote: loteMadreSolucion, proveedor: "IPEN",
+      fechaCalibracion: fechaCalibracionHoy, actividadCalibrada: 1000,
+      volumenInicial: 100.61, // volumen RECIBIDO (corrección Etapa 3b-1) -- no alícuota/diluyente, eso es del hijo
+    }));
+    nuevosMadreHijo++;
+  }
+
+  const loteMadreCapsula = "I131-MADRE-CAPSULA-SEMILLA";
+  if (await buscarVialPorLote(loteMadreCapsula)) {
+    existentesMadreHijo++;
+  } else {
+    await altaStockMadre(construirPayloadMadreCapsula({
+      sedeId: SEDE_A, usuarioEmail: PERSONAS.admin.email, lote: loteMadreCapsula, proveedor: "Lab Nuclear",
+      fechaCalibracion: fechaCalibracionHoy, actividadCalibrada: 100,
+    }));
+    nuevosMadreHijo++;
+  }
+
+  const loteHijo = "I131-HIJO-SEMILLA";
+  if (await buscarVialPorLote(loteHijo)) {
+    existentesMadreHijo++;
+  } else {
+    const { hijo, preparacion } = construirPayloadHijo({
+      sedeId: SEDE_A, usuarioEmail: PERSONAS.admin.email, lote: loteHijo, madreId: madreSolucionId,
+      fechaCalibracion: fechaCalibracionHoy,
+      actividadCalibrada: 90, volumenAlicuota: 0.5, volumenDiluyente: 50,
+      actividadCalculada: 90, actividadMedida: 88,
+    });
+    await prepararHijo({ hijo, preparacion });
+    nuevosMadreHijo++;
+  }
+  console.log(`  ${nuevosMadreHijo} de stock madre/hijo nuevos, ${existentesMadreHijo} ya existían (sin duplicar).`);
+
+  console.log("Listo. Estudios:", ESTUDIOS_PRODUCCION.length, "-- fichas: 1 anulada (N° 9000001), 1 vigente (N° 9000002) -- eluciones: lote A (anulada+recarga), lote B (vigente+2 normales), lote C (viejo) -- stock madre/hijo: madre solución, madre cápsula, hijo+preparación.");
   await cerrarConexiones();
 }
 

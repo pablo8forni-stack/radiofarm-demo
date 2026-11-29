@@ -1,5 +1,5 @@
 import { describe, test, expect, vi } from "vitest";
-import { hoy, normalizarNombrePaciente, fmtF } from "./formato.js";
+import { hoy, normalizarNombrePaciente, fmtF, diferenciaDias } from "./formato.js";
 
 // fmtF -- recorte de string "AAAA-MM-DD", nunca pasa por `new Date` (eso
 // evitaría el mismo tipo de corrimiento por UTC-3 que ya motivó hoy()
@@ -62,6 +62,27 @@ describe("hoy() -- fecha LOCAL (Mendoza), nunca por toISOString/UTC", () => {
       if (tzOriginal === undefined) delete process.env.TZ;
       else process.env.TZ = tzOriginal;
     }
+  });
+});
+
+// diferenciaDias (28/11, plan madre/hijo I-131 -- Etapa 3a) -- mismo "T00:
+// 00:00" anti-corrimiento que diasV de arriba, sin new Date directo sobre
+// el string crudo.
+describe("diferenciaDias() -- días enteros entre dos 'AAAA-MM-DD', sin corrimiento UTC", () => {
+  test("mismo día -- 0", () => {
+    expect(diferenciaDias("2026-11-09", "2026-11-09")).toBe(0);
+  });
+  test("un día después -- 1", () => {
+    expect(diferenciaDias("2026-11-09", "2026-11-10")).toBe(1);
+  });
+  test("un día antes -- -1 (negativo, sentido B antes que A)", () => {
+    expect(diferenciaDias("2026-11-09", "2026-11-08")).toBe(-1);
+  });
+  test("varios días -- 5", () => {
+    expect(diferenciaDias("2026-11-01", "2026-11-06")).toBe(5);
+  });
+  test("cruzando fin de mes -- 2", () => {
+    expect(diferenciaDias("2026-11-29", "2026-12-01")).toBe(2);
   });
 });
 
