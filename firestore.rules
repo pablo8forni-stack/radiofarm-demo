@@ -606,6 +606,44 @@ service cloud.firestore {
     function vialAnuladoI131(vialId) {
       return exists(/databases/$(database)/documents/actas/$('anula_' + vialId));
     }
+    // D1 (stock madre/hijo, 28/11): cascada de anulación en los 2 sentidos
+    // -- anular una preparación (i131_extraccion con hijoId) exige anular su
+    // hijo EN EL MISMO batch; anular un hijo (i131_vial con madreId) exige
+    // anular SU preparación en el mismo batch. `let` para que el exists()+
+    // get() de abajo corran UNA sola vez cada uno (nunca 2, uno por cada
+    // sentido) -- una anulación que no es ninguno de los 2 casos (la
+    // inmensa mayoría: MIBG/Lutecio-177, paciente, marcación, elución...)
+    // paga sólo esa 1 lectura y corta ahí (get() nunca se llama si
+    // existeOrigen es false, por el ? : de abajo). `{}` en vez de `null` en
+    // la rama falsa (Etapa 1d, 28/11) -- el compilador de reglas tira un
+    // warning de tipo ([W] Invalid type [null], expected [map]) si el otro
+    // lado del ?: no es un map; con `{}` el tipo de `origen` es siempre
+    // map, sin cambiar el comportamiento (origen.tipo/'x' in origen nunca
+    // se evalúan en runtime cuando existeOrigen es false, por el && de
+    // abajo -- short-circuit perezoso, confirmado con los 485 tests).
+    function anulaCascadaMadreHijo(anulaId) {
+      let existeOrigen = exists(/databases/$(database)/documents/actas/$(anulaId));
+      let origen = existeOrigen ? get(/databases/$(database)/documents/actas/$(anulaId)).data : {};
+      return (!(existeOrigen && origen.tipo == 'i131_extraccion' && 'hijoId' in origen) ||
+                existsAfter(/databases/$(database)/documents/actas/$('anula_' + origen.hijoId))) &&
+             (!(existeOrigen && origen.tipo == 'i131_vial' && 'madreId' in origen) ||
+                existsAfter(/databases/$(database)/documents/actas/$('anula_prep_' + anulaId)));
+    }
+    // Reglas de 'anulacion' propiamente dichas, separadas de actaValida()
+    // sólo para poder usar `let esLote` UNA vez (función, no expresión
+    // inline -- Firestore Rules no admite let dentro de una expresión,
+    // sólo como statement al principio de una función) y así NUNCA pagar
+    // ninguna lectura de anulaCascadaMadreHijo cuando se anula un lote de
+    // dosis única (MIBG/Lutecio-177): ese caso YA está al borde de las 10
+    // lecturas/documento por loteTieneAdministracionActiva, y antes de este
+    // cambio una exists() extra ahí alcanzaba el límite real y tiraba
+    // 'Service call error' (permission-denied) en createas que debían
+    // aceptarse -- hallado corriendo test:emulator, no a ojo.
+    function anulacionDeActaValida(anulaId) {
+      let esLote = exists(/databases/$(database)/documents/mibg_lote/$(anulaId));
+      return (!esLote || !loteTieneAdministracionActiva(anulaId)) &&
+             (esLote || anulaCascadaMadreHijo(anulaId));
+    }
     // Vínculo lote-paciente (Dosis ablativa/Dosis terapéutica/Dosis de
     // barrido corporal -- caso real: hoy una extracción de Parte A y la
     // dosis administrada en Libro 2 son dos registros sin ningún vínculo
@@ -720,14 +758,7 @@ service cloud.firestore {
         (d.tipo == 'anulacion'
           ? (isAdmin() && d.anulaId is string && d.anulaId.size() > 0 &&
              actaId == 'anula_' + d.anulaId &&
-             // Sólo aplica el chequeo si anulaId es un lote de dosis única
-             // (MIBG/Lutecio-177) -- para anular una acta común (paciente,
-             // marcación, elución, etc.) el || corta acá y no se paga nada
-             // extra. Ver loteTieneAdministracionActiva arriba: un lote no
-             // se puede anular mientras tenga una administración activa
-             // enganchada (quedaría un paciente apuntando a un lote inválido).
-             (!exists(/databases/$(database)/documents/mibg_lote/$(d.anulaId)) ||
-               !loteTieneAdministracionActiva(d.anulaId)))
+             anulacionDeActaValida(d.anulaId))
           : d.tipo == 'elucion'
             ? (d.loteGenerador is string && d.loteGenerador.size() > 0 &&
                d.actividadEluida is number && d.actividadEluida > 0 &&
@@ -824,14 +855,94 @@ service cloud.firestore {
                          d.lote is string && d.lote.size() > 0 &&
                          d.fechaCalibracion is timestamp &&
                          d.actividadCalibrada is number && d.actividadCalibrada > 0 &&
-                         d.volumenInicial is number && d.volumenInicial > 0 &&
-                         d.categoria in ['terapeutico', 'diagnostico'])
+                         d.categoria in ['terapeutico', 'diagnostico'] &&
+                         // Stock madre/hijo (28/11, Pablo) -- `forma` OPCIONAL
+                         // a propósito: el cliente de hoy (TabStockViales.jsx)
+                         // nunca la manda, y para ese caso se sigue exigiendo
+                         // volumenInicial>0 igual que siempre, sin proveedor.
+                         // Sólo cuando el cliente nuevo manda `forma` se exige
+                         // volumen condicional (sólo solución, nunca cápsula)
+                         // y proveedor -- salvo que sea un hijo (madreId), que
+                         // no tiene proveedor propio (se prepara in-house, no
+                         // llega de afuera).
+                         (!('forma' in d) || d.forma in ['solucion', 'capsula']) &&
+                         ((!('forma' in d) || d.forma == 'solucion')
+                           ? (d.volumenInicial is number && d.volumenInicial > 0)
+                           : !('volumenInicial' in d) && !('volumenAlicuota' in d) && !('volumenDiluyente' in d)) &&
+                         (!('forma' in d) || 'madreId' in d || (d.proveedor is string && d.proveedor.size() > 0)) &&
+                         // Stock hijo: sólo se prepara desde un madre real,
+                         // forma 'solucion', vigente, que a su vez NO sea otro
+                         // hijo (D5 -- un hijo no se diluye de nuevo) y de la
+                         // misma sede. D14: el hijo es SIEMPRE diagnóstico.
+                         // existsAfter/getAfter(prep_<actaId>) exige, en el
+                         // MISMO batch, la extracción de preparación que
+                         // descuenta la alícuota del madre -- mismo patrón
+                         // que emisionesFichaResueltas usa para validar un
+                         // documento hermano escrito en la misma operación
+                         // (ver esa función, más abajo).
+                         (!('madreId' in d) || (d.madreId is string && d.madreId.size() > 0 &&
+                           d.categoria == 'diagnostico' &&
+                           exists(/databases/$(database)/documents/actas/$(d.madreId)) &&
+                           get(/databases/$(database)/documents/actas/$(d.madreId)).data.forma == 'solucion' &&
+                           get(/databases/$(database)/documents/actas/$(d.madreId)).data.sedeId == d.sedeId &&
+                           !('madreId' in get(/databases/$(database)/documents/actas/$(d.madreId)).data) &&
+                           !vialAnuladoI131(d.madreId) &&
+                           d.volumenAlicuota is number && d.volumenAlicuota > 0 &&
+                           // Consistencia de volúmenes (Etapa 1b, 28/11):
+                           // volumenInicial siempre sale de
+                           // volumenTotalDilucion() (unidadesI131.js:31-33),
+                           // que redondea la suma a 3 decimales -- la máxima
+                           // diferencia posible contra la suma sin redondear
+                           // es media unidad del paso (0,0005) + ruido de
+                           // punto flotante, bien por debajo de 0,001.
+                           d.volumenDiluyente is number && d.volumenDiluyente >= 0 &&
+                           math.abs(d.volumenInicial - (d.volumenAlicuota + d.volumenDiluyente)) < 0.001 &&
+                           existsAfter(/databases/$(database)/documents/actas/$('prep_' + actaId)) &&
+                           getAfter(/databases/$(database)/documents/actas/$('prep_' + actaId)).data.tipo == 'i131_extraccion' &&
+                           getAfter(/databases/$(database)/documents/actas/$('prep_' + actaId)).data.sedeId == d.sedeId &&
+                           getAfter(/databases/$(database)/documents/actas/$('prep_' + actaId)).data.viales.size() == 1 &&
+                           getAfter(/databases/$(database)/documents/actas/$('prep_' + actaId)).data.viales[0].vialId == d.madreId &&
+                           getAfter(/databases/$(database)/documents/actas/$('prep_' + actaId)).data.viales[0].mlExtraidos is number &&
+                           getAfter(/databases/$(database)/documents/actas/$('prep_' + actaId)).data.viales[0].mlExtraidos > 0 &&
+                           getAfter(/databases/$(database)/documents/actas/$('prep_' + actaId)).data.viales[0].mlExtraidos == d.volumenAlicuota &&
+                           getAfter(/databases/$(database)/documents/actas/$('prep_' + actaId)).data.hijoId == actaId &&
+                           // Cota gruesa actividad hijo (actividadCalibrada,
+                           // mCi -- TabStockViales.jsx:401) vs. preparación
+                           // (actividadCalculada, mCi -- VialDetalle.jsx:171,
+                           // 185 -- mismas unidades, confirmado por código).
+                           // No es igualdad exacta (5ª excepción, D del plan
+                           // v2) -- sólo frena un error de orden de magnitud.
+                           math.abs(d.actividadCalibrada -
+                             getAfter(/databases/$(database)/documents/actas/$('prep_' + actaId)).data.actividadCalculada) <=
+                             0.5 * getAfter(/databases/$(database)/documents/actas/$('prep_' + actaId)).data.actividadCalculada)))
                       : d.tipo == 'i131_extraccion'
                       ? (tieneAccesoI131() &&
                          d.viales is list && d.viales.size() > 0 &&
                          d.actividadCalculada is number && d.actividadCalculada > 0 &&
                          d.actividadMedida is number && d.actividadMedida > 0 &&
-                         vialesI131NoAnulados(d.viales))
+                         vialesI131NoAnulados(d.viales) &&
+                         // Preparación de stock hijo: nunca queda huérfana --
+                         // siempre tiene que existir, en el MISMO batch, un
+                         // hijo real que la referencie de vuelta.
+                         (!('hijoId' in d) || (
+                           d.viales.size() == 1 &&
+                           existsAfter(/databases/$(database)/documents/actas/$(d.hijoId)) &&
+                           getAfter(/databases/$(database)/documents/actas/$(d.hijoId)).data.tipo == 'i131_vial' &&
+                           getAfter(/databases/$(database)/documents/actas/$(d.hijoId)).data.madreId == d.viales[0].vialId
+                         )) &&
+                         // Uso único de cápsula -- mismo esquema de intento
+                         // secuencial 1..5 que ya usan MIBG/Lutecio-177,
+                         // reusando intentoHabilitado() TAL CUAL (genérico
+                         // sobre `actas`, nunca referenció mibg_lote).
+                         (!('usoCapsulaDe' in d) || (
+                           d.viales.size() == 1 && d.viales[0].vialId == d.usoCapsulaDe &&
+                           exists(/databases/$(database)/documents/actas/$(d.usoCapsulaDe)) &&
+                           get(/databases/$(database)/documents/actas/$(d.usoCapsulaDe)).data.forma == 'capsula' &&
+                           get(/databases/$(database)/documents/actas/$(d.usoCapsulaDe)).data.sedeId == d.sedeId &&
+                           d.intentoNro in ['1', '2', '3', '4', '5'] &&
+                           actaId == 'capsula_' + d.usoCapsulaDe + '_' + d.intentoNro &&
+                           intentoHabilitado('capsula_', d.usoCapsulaDe, d.intentoNro)
+                         )))
                       : d.tipo == 'i131_captacion_resultado'
                         ? (tieneAccesoI131() &&
                            d.dosisActaId is string && d.dosisActaId.size() > 0 &&

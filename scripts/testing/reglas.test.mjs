@@ -1917,6 +1917,464 @@ test("control positivo: admin SÍ puede crear un vial de I-131 categoría diagn�
   assert.equal(snap.data().categoria, "diagnostico");
 });
 
+// =====================================================================
+// Stock madre/hijo I-131 (28/11, Pablo -- Etapa 1 del plan madre/hijo) --
+// madre con `forma` ('solucion'|'capsula'), hijo con `madreId` (siempre
+// diagnóstico, D14), preparación con id determinístico prep_<hijoId>
+// escrita en el MISMO batch que el hijo (atomicidad), cascada de
+// anulación en los dos sentidos (D1 + su inverso), y uso único de
+// cápsula reusando intentoHabilitado()/usoAnuladoDosisUnica con prefijo
+// 'capsula_' (mismo patrón que mibg_/lote_, sin tocar esas funciones).
+//
+// No-regresión (ya cubierta por tests existentes en este archivo, no
+// duplicada acá): "control positivo: admin SÍ puede crear un vial de
+// I-131" (línea ~1743, vial SIN forma/madreId/proveedor -- payload real
+// de TabStockViales.jsx:224-253) y "addActaI131Extraccion (servicio
+// real) no falla..." (línea ~1711, extracción SIN hijoId/usoCapsulaDe --
+// payload real de VialDetalle#guardarExtraccion). Las dos siguen
+// aceptándose sin cambios con la regla nueva.
+function madreBase(overrides = {}) {
+  return {
+    tipo: "i131_vial", fecha: serverTimestamp(), sedeId: SEDE_A,
+    lote: "TEST-MADRE", categoria: "terapeutico", fechaCalibracion: new Date(),
+    actividadCalibrada: 1000, forma: "solucion", volumenInicial: 10, proveedor: "IPEN",
+    ...overrides,
+  };
+}
+function capsulaBase(overrides = {}) {
+  return {
+    tipo: "i131_vial", fecha: serverTimestamp(), sedeId: SEDE_A,
+    lote: "TEST-CAPSULA", categoria: "terapeutico", fechaCalibracion: new Date(),
+    actividadCalibrada: 1000, forma: "capsula", proveedor: "Lab",
+    ...overrides,
+  };
+}
+// Hijo + su preparación en UN SOLO writeBatch -- mismo patrón que haría
+// el cliente real (doc(actasCol) antes de escribir, para poder armar el
+// id determinístico prep_<hijoId> de la preparación). El hijo lleva
+// forma:'solucion' a propósito (es conceptualmente una solución diluida,
+// ver plan) -- necesario para que D5 (hijo de hijo) tenga algo real que
+// rechazar en el test correspondiente.
+// actividadCalibrada (hijo) == actividadCalculada (prep) == 90 y
+// volumenInicial calculado (nunca hardcodeado) por default -- para que la
+// FIXTURE misma sea consistente con los 2 controles de Etapa 1b (cota de
+// actividad ±50% y volumenInicial==alicuota+diluyente). Los tests que
+// quieren romper esa consistencia a propósito la pisan vía overrides.
+async function crearHijoConPreparacion({ madreId, mlExtraidos = 0.61, volumenDiluyente = 100, overridesHijo = {}, overridesPrep = {}, usuarioEmail }) {
+  const hijoRef = doc(collection(db, "actas"));
+  const prepRef = doc(db, "actas", `prep_${hijoRef.id}`);
+  const batch = writeBatch(db);
+  const volumenInicial = Math.round((mlExtraidos + volumenDiluyente) * 1000) / 1000;
+  batch.set(hijoRef, {
+    tipo: "i131_vial", fecha: serverTimestamp(), sedeId: SEDE_A, usuarioEmail,
+    lote: "TEST-HIJO", categoria: "diagnostico", fechaCalibracion: new Date(),
+    actividadCalibrada: 90, forma: "solucion", volumenInicial, volumenAlicuota: mlExtraidos, volumenDiluyente,
+    madreId,
+    ...overridesHijo,
+  });
+  batch.set(prepRef, {
+    tipo: "i131_extraccion", fecha: serverTimestamp(), sedeId: SEDE_A, usuarioEmail,
+    viales: [{ vialId: madreId, mlExtraidos }], actividadCalculada: 90, actividadMedida: 88, hijoId: hijoRef.id,
+    ...overridesPrep,
+  });
+  await batch.commit();
+  return { hijoRef, prepRef };
+}
+
+test("stock madre con 'forma' pero SIN proveedor -- rechazado", async () => {
+  await loguearComo(PERSONAS.admin);
+  const { proveedor: _proveedor, ...sinProveedor } = madreBase({ usuarioEmail: PERSONAS.admin.email, lote: "SIN-PROVEEDOR" });
+  await assertPermissionDenied(() => addDoc(collection(db, "actas"), sinProveedor));
+});
+
+test("control positivo: stock hijo + su preparación en el MISMO batch -- se aceptan juntos (atomicidad)", async () => {
+  await loguearComo(PERSONAS.admin);
+  const madreRef = await addDoc(collection(db, "actas"), madreBase({ usuarioEmail: PERSONAS.admin.email, lote: "TEST-MADRE-1" }));
+  const { hijoRef } = await crearHijoConPreparacion({ madreId: madreRef.id, usuarioEmail: PERSONAS.admin.email });
+  const snap = await getDoc(hijoRef);
+  assert.ok(snap.exists());
+  // control positivo adicional (hijo con 'forma' y SIN proveedor -- excepción por madreId).
+  assert.equal(snap.data().proveedor, undefined);
+});
+
+test("stock hijo SIN su preparación en el mismo batch -- rechazado", async () => {
+  await loguearComo(PERSONAS.admin);
+  const madreRef = await addDoc(collection(db, "actas"), madreBase({ usuarioEmail: PERSONAS.admin.email, lote: "TEST-MADRE-2" }));
+  await assertPermissionDenied(() =>
+    addDoc(collection(db, "actas"), {
+      tipo: "i131_vial", fecha: serverTimestamp(), sedeId: SEDE_A, usuarioEmail: PERSONAS.admin.email,
+      lote: "TEST-HIJO-2", categoria: "diagnostico", fechaCalibracion: new Date(), actividadCalibrada: 5,
+      forma: "solucion", volumenInicial: 100.61, volumenAlicuota: 0.61, volumenDiluyente: 100, madreId: madreRef.id,
+    })
+  );
+});
+
+test("preparación de stock hijo HUÉRFANA (sin que exista el hijo real) -- rechazada", async () => {
+  await loguearComo(PERSONAS.admin);
+  const madreRef = await addDoc(collection(db, "actas"), madreBase({ usuarioEmail: PERSONAS.admin.email, lote: "TEST-MADRE-3" }));
+  const hijoIdFalso = doc(collection(db, "actas")).id; // nunca se escribe
+  await assertPermissionDenied(() =>
+    setDoc(doc(db, "actas", `prep_${hijoIdFalso}`), {
+      tipo: "i131_extraccion", fecha: serverTimestamp(), sedeId: SEDE_A, usuarioEmail: PERSONAS.admin.email,
+      viales: [{ vialId: madreRef.id, mlExtraidos: 0.61 }], actividadCalculada: 90, actividadMedida: 88, hijoId: hijoIdFalso,
+    })
+  );
+});
+
+test("un stock hijo no puede ser madre de otro stock hijo (D5)", async () => {
+  await loguearComo(PERSONAS.admin);
+  const madreRef = await addDoc(collection(db, "actas"), madreBase({ usuarioEmail: PERSONAS.admin.email, lote: "D5-MADRE" }));
+  const { hijoRef: hijo1Ref } = await crearHijoConPreparacion({ madreId: madreRef.id, usuarioEmail: PERSONAS.admin.email });
+  await assertPermissionDenied(() => crearHijoConPreparacion({ madreId: hijo1Ref.id, usuarioEmail: PERSONAS.admin.email }));
+});
+
+test("stock hijo contra un madre ANULADO -- rechazado", async () => {
+  await loguearComo(PERSONAS.admin);
+  const madreRef = await addDoc(collection(db, "actas"), madreBase({ usuarioEmail: PERSONAS.admin.email, lote: "ANULADO-MADRE" }));
+  await setDoc(doc(db, "actas", `anula_${madreRef.id}`), {
+    tipo: "anulacion", anulaId: madreRef.id, sedeId: SEDE_A, fecha: serverTimestamp(),
+    motivo: "Test", usuarioEmail: PERSONAS.admin.email, usuarioNombre: "Admin",
+  });
+  await assertPermissionDenied(() => crearHijoConPreparacion({ madreId: madreRef.id, usuarioEmail: PERSONAS.admin.email }));
+});
+
+test("stock hijo con categoria distinta de 'diagnostico' -- rechazado (D14)", async () => {
+  await loguearComo(PERSONAS.admin);
+  const madreRef = await addDoc(collection(db, "actas"), madreBase({ usuarioEmail: PERSONAS.admin.email, lote: "D14-MADRE" }));
+  await assertPermissionDenied(() =>
+    crearHijoConPreparacion({ madreId: madreRef.id, usuarioEmail: PERSONAS.admin.email, overridesHijo: { categoria: "terapeutico" } })
+  );
+});
+
+test("anular SÓLO la preparación de un stock hijo (sin anular el hijo) -- rechazado (D1)", async () => {
+  await loguearComo(PERSONAS.admin);
+  const madreRef = await addDoc(collection(db, "actas"), madreBase({ usuarioEmail: PERSONAS.admin.email, lote: "TEST-MADRE-4" }));
+  const { prepRef } = await crearHijoConPreparacion({ madreId: madreRef.id, usuarioEmail: PERSONAS.admin.email });
+  await assertPermissionDenied(() =>
+    setDoc(doc(db, "actas", `anula_${prepRef.id}`), {
+      tipo: "anulacion", anulaId: prepRef.id, sedeId: SEDE_A, fecha: serverTimestamp(),
+      motivo: "Test", usuarioEmail: PERSONAS.admin.email, usuarioNombre: "Admin",
+    })
+  );
+});
+
+test("anular SÓLO el hijo (sin anular su preparación) -- rechazado (D1, sentido inverso)", async () => {
+  await loguearComo(PERSONAS.admin);
+  const madreRef = await addDoc(collection(db, "actas"), madreBase({ usuarioEmail: PERSONAS.admin.email, lote: "TEST-MADRE-5" }));
+  const { hijoRef } = await crearHijoConPreparacion({ madreId: madreRef.id, usuarioEmail: PERSONAS.admin.email });
+  await assertPermissionDenied(() =>
+    setDoc(doc(db, "actas", `anula_${hijoRef.id}`), {
+      tipo: "anulacion", anulaId: hijoRef.id, sedeId: SEDE_A, fecha: serverTimestamp(),
+      motivo: "Test", usuarioEmail: PERSONAS.admin.email, usuarioNombre: "Admin",
+    })
+  );
+});
+
+test("control positivo: anular el hijo + su preparación juntos en el MISMO batch -- aceptado", async () => {
+  await loguearComo(PERSONAS.admin);
+  const madreRef = await addDoc(collection(db, "actas"), madreBase({ usuarioEmail: PERSONAS.admin.email, lote: "TEST-MADRE-6" }));
+  const { hijoRef, prepRef } = await crearHijoConPreparacion({ madreId: madreRef.id, usuarioEmail: PERSONAS.admin.email });
+  const batch = writeBatch(db);
+  batch.set(doc(db, "actas", `anula_${hijoRef.id}`), {
+    tipo: "anulacion", anulaId: hijoRef.id, sedeId: SEDE_A, fecha: serverTimestamp(),
+    motivo: "Corrección", usuarioEmail: PERSONAS.admin.email, usuarioNombre: "Admin",
+  });
+  batch.set(doc(db, "actas", `anula_${prepRef.id}`), {
+    tipo: "anulacion", anulaId: prepRef.id, sedeId: SEDE_A, fecha: serverTimestamp(),
+    motivo: "Corrección", usuarioEmail: PERSONAS.admin.email, usuarioNombre: "Admin",
+  });
+  await batch.commit();
+  const snap = await getDoc(doc(db, "actas", `anula_${hijoRef.id}`));
+  assert.ok(snap.exists());
+});
+
+test("uso de stock hijo cápsula, intento 1 -- aceptado", async () => {
+  await loguearComo(PERSONAS.admin);
+  const capsulaRef = await addDoc(collection(db, "actas"), capsulaBase({ usuarioEmail: PERSONAS.admin.email, lote: "CAPSULA-1" }));
+  const usoRef = doc(db, "actas", `capsula_${capsulaRef.id}_1`);
+  await setDoc(usoRef, {
+    tipo: "i131_extraccion", fecha: serverTimestamp(), sedeId: SEDE_A, usuarioEmail: PERSONAS.admin.email,
+    viales: [{ vialId: capsulaRef.id }], actividadCalculada: 1000, actividadMedida: 980,
+    usoCapsulaDe: capsulaRef.id, intentoNro: "1",
+  });
+  const snap = await getDoc(usoRef);
+  assert.ok(snap.exists());
+});
+
+test("uso de cápsula, intento 2 SIN anular el intento 1 -- rechazado (doble uso)", async () => {
+  await loguearComo(PERSONAS.admin);
+  const capsulaRef = await addDoc(collection(db, "actas"), capsulaBase({ usuarioEmail: PERSONAS.admin.email, lote: "CAPSULA-2" }));
+  await setDoc(doc(db, "actas", `capsula_${capsulaRef.id}_1`), {
+    tipo: "i131_extraccion", fecha: serverTimestamp(), sedeId: SEDE_A, usuarioEmail: PERSONAS.admin.email,
+    viales: [{ vialId: capsulaRef.id }], actividadCalculada: 1000, actividadMedida: 980,
+    usoCapsulaDe: capsulaRef.id, intentoNro: "1",
+  });
+  await assertPermissionDenied(() =>
+    setDoc(doc(db, "actas", `capsula_${capsulaRef.id}_2`), {
+      tipo: "i131_extraccion", fecha: serverTimestamp(), sedeId: SEDE_A, usuarioEmail: PERSONAS.admin.email,
+      viales: [{ vialId: capsulaRef.id }], actividadCalculada: 1000, actividadMedida: 980,
+      usoCapsulaDe: capsulaRef.id, intentoNro: "2",
+    })
+  );
+});
+
+test("anular el uso de cápsula (intento 1) habilita el intento 2", async () => {
+  await loguearComo(PERSONAS.admin);
+  const capsulaRef = await addDoc(collection(db, "actas"), capsulaBase({ usuarioEmail: PERSONAS.admin.email, lote: "CAPSULA-3" }));
+  await setDoc(doc(db, "actas", `capsula_${capsulaRef.id}_1`), {
+    tipo: "i131_extraccion", fecha: serverTimestamp(), sedeId: SEDE_A, usuarioEmail: PERSONAS.admin.email,
+    viales: [{ vialId: capsulaRef.id }], actividadCalculada: 1000, actividadMedida: 980,
+    usoCapsulaDe: capsulaRef.id, intentoNro: "1",
+  });
+  await setDoc(doc(db, "actas", `anula_capsula_${capsulaRef.id}_1`), {
+    tipo: "anulacion", anulaId: `capsula_${capsulaRef.id}_1`, sedeId: SEDE_A, fecha: serverTimestamp(),
+    motivo: "Test, se recarga", usuarioEmail: PERSONAS.admin.email, usuarioNombre: "Admin",
+  });
+  const uso2Ref = doc(db, "actas", `capsula_${capsulaRef.id}_2`);
+  await setDoc(uso2Ref, {
+    tipo: "i131_extraccion", fecha: serverTimestamp(), sedeId: SEDE_A, usuarioEmail: PERSONAS.admin.email,
+    viales: [{ vialId: capsulaRef.id }], actividadCalculada: 1000, actividadMedida: 980,
+    usoCapsulaDe: capsulaRef.id, intentoNro: "2",
+  });
+  const snap = await getDoc(uso2Ref);
+  assert.ok(snap.exists());
+});
+
+test("uso de cápsula sobre un vial con forma distinta de 'capsula' -- rechazado", async () => {
+  await loguearComo(PERSONAS.admin);
+  const madreRef = await addDoc(collection(db, "actas"), madreBase({ usuarioEmail: PERSONAS.admin.email, lote: "NO-CAPSULA" }));
+  await assertPermissionDenied(() =>
+    setDoc(doc(db, "actas", `capsula_${madreRef.id}_1`), {
+      tipo: "i131_extraccion", fecha: serverTimestamp(), sedeId: SEDE_A, usuarioEmail: PERSONAS.admin.email,
+      viales: [{ vialId: madreRef.id }], actividadCalculada: 1000, actividadMedida: 980,
+      usoCapsulaDe: madreRef.id, intentoNro: "1",
+    })
+  );
+});
+
+// D13: la dosis del paciente se vincula al USO de la cápsula (no a la
+// preparación) por extraccionId -- vinculoExtraccionI131Valido (firestore.
+// rules:627-632) sólo exige exists()+tipo=='i131_extraccion', nunca
+// mlExtraidos/viales/sedeId -- confirmado que una extracción de cápsula
+// (sin mlExtraidos) pasa sin que haga falta tocar la regla.
+test("D13: una extracción de cápsula (sin mlExtraidos) se vincula desde una dosis ablativa por extraccionId", async () => {
+  await loguearComo(PERSONAS.admin);
+  const capsulaRef = await addDoc(collection(db, "actas"), capsulaBase({ usuarioEmail: PERSONAS.admin.email, lote: "CAPSULA-D13" }));
+  const usoRef = doc(db, "actas", `capsula_${capsulaRef.id}_1`);
+  await setDoc(usoRef, {
+    tipo: "i131_extraccion", fecha: serverTimestamp(), sedeId: SEDE_A, usuarioEmail: PERSONAS.admin.email,
+    viales: [{ vialId: capsulaRef.id }], actividadCalculada: 1000, actividadMedida: 980,
+    usoCapsulaDe: capsulaRef.id, intentoNro: "1",
+  });
+  const ref = await addDoc(collection(db, "actas"), {
+    tipo: "i131_ablativa", fecha: serverTimestamp(), sedeId: SEDE_A, usuarioEmail: PERSONAS.admin.email,
+    pacienteFicha: fichaDePrueba(), fichaIntentoNro: "1", pacienteNombre: "Paciente Cápsula", pacienteDni: "30999888",
+    actividadAdministrada: 100, unidadActividad: "mCi", lote: "CAPSULA-D13",
+    extraccionId: usoRef.id,
+  });
+  const snap = await getDoc(ref);
+  assert.ok(snap.exists());
+});
+
+// Etapa 1b (28/11, Pablo) -- tests negativos adicionales + los 2 controles
+// opcionales (cota de actividad hijo/preparación, consistencia de
+// volúmenes), aplicados tras verificar unidades y redondeo (ver informe).
+test("preparación con mlExtraidos distinto del volumenAlicuota del hijo -- rechazado", async () => {
+  await loguearComo(PERSONAS.admin);
+  const madreRef = await addDoc(collection(db, "actas"), madreBase({ usuarioEmail: PERSONAS.admin.email, lote: "1B-A" }));
+  await assertPermissionDenied(() =>
+    crearHijoConPreparacion({
+      madreId: madreRef.id, mlExtraidos: 0.61, usuarioEmail: PERSONAS.admin.email,
+      overridesPrep: { viales: [{ vialId: madreRef.id, mlExtraidos: 0.50 }] },
+    })
+  );
+});
+
+test("preparación con mlExtraidos == 0 (volumenAlicuota del hijo también 0) -- rechazado", async () => {
+  await loguearComo(PERSONAS.admin);
+  const madreRef = await addDoc(collection(db, "actas"), madreBase({ usuarioEmail: PERSONAS.admin.email, lote: "1B-B" }));
+  await assertPermissionDenied(() =>
+    crearHijoConPreparacion({ madreId: madreRef.id, mlExtraidos: 0, usuarioEmail: PERSONAS.admin.email })
+  );
+});
+
+// Ningún actor real puede escribir 2 sedeId distintos en el mismo batch --
+// la regla general "cada acta va a la sede del propio actor" (actaValida,
+// chequeo de arriba) ya lo bloquea antes de llegar a esta rama. Este test
+// confirma el resultado (rechazado), aunque no aísla el chequeo nuevo del
+// viejo -- no hay forma de aislarlo más (ver informe).
+test("preparación de OTRA sede que el hijo -- rechazado", async () => {
+  await loguearComo(PERSONAS.admin);
+  const madreRef = await addDoc(collection(db, "actas"), madreBase({ usuarioEmail: PERSONAS.admin.email, lote: "1B-C" }));
+  await assertPermissionDenied(() =>
+    crearHijoConPreparacion({
+      madreId: madreRef.id, usuarioEmail: PERSONAS.admin.email,
+      overridesPrep: { sedeId: SEDE_B },
+    })
+  );
+});
+
+test("stock hijo de OTRA sede que su madre -- rechazado", async () => {
+  await loguearComo(PERSONAS.admin);
+  const madreRef = await addDoc(collection(db, "actas"), madreBase({ usuarioEmail: PERSONAS.admin.email, lote: "1B-D" }));
+  await setDoc(doc(db, "roles", PERSONAS.tecnicoB.email), { accesoTerapiaI131: true }, { merge: true });
+
+  await loguearComo(PERSONAS.tecnicoB);
+  await assertPermissionDenied(() =>
+    crearHijoConPreparacion({
+      madreId: madreRef.id, usuarioEmail: PERSONAS.tecnicoB.email,
+      overridesHijo: { sedeId: SEDE_B }, overridesPrep: { sedeId: SEDE_B },
+    })
+  );
+
+  await loguearComo(PERSONAS.admin);
+  await setDoc(doc(db, "roles", PERSONAS.tecnicoB.email), { accesoTerapiaI131: false }, { merge: true });
+});
+
+test("stock hijo cuyo madre tiene forma 'capsula' -- rechazado", async () => {
+  await loguearComo(PERSONAS.admin);
+  const capsulaRef = await addDoc(collection(db, "actas"), capsulaBase({ usuarioEmail: PERSONAS.admin.email, lote: "1B-E" }));
+  await assertPermissionDenied(() =>
+    crearHijoConPreparacion({ madreId: capsulaRef.id, usuarioEmail: PERSONAS.admin.email })
+  );
+});
+
+test("preparación de stock hijo con viales.size() == 2 -- rechazado", async () => {
+  await loguearComo(PERSONAS.admin);
+  const madreRef = await addDoc(collection(db, "actas"), madreBase({ usuarioEmail: PERSONAS.admin.email, lote: "1B-F" }));
+  await assertPermissionDenied(() =>
+    crearHijoConPreparacion({
+      madreId: madreRef.id, usuarioEmail: PERSONAS.admin.email,
+      overridesPrep: { viales: [{ vialId: madreRef.id, mlExtraidos: 0.3 }, { vialId: madreRef.id, mlExtraidos: 0.31 }] },
+    })
+  );
+});
+
+test("preparación cuyo hijoId apunta a un hijo cuyo madreId es OTRO vial -- rechazado", async () => {
+  await loguearComo(PERSONAS.admin);
+  const madre1Ref = await addDoc(collection(db, "actas"), madreBase({ usuarioEmail: PERSONAS.admin.email, lote: "1B-G1" }));
+  const madre2Ref = await addDoc(collection(db, "actas"), madreBase({ usuarioEmail: PERSONAS.admin.email, lote: "1B-G2" }));
+  await assertPermissionDenied(() =>
+    crearHijoConPreparacion({
+      madreId: madre1Ref.id, usuarioEmail: PERSONAS.admin.email,
+      overridesPrep: { viales: [{ vialId: madre2Ref.id, mlExtraidos: 0.61 }] },
+    })
+  );
+});
+
+test("uso de cápsula de OTRA sede que el vial -- rechazado", async () => {
+  await loguearComo(PERSONAS.admin);
+  const capsulaRef = await addDoc(collection(db, "actas"), capsulaBase({ usuarioEmail: PERSONAS.admin.email, lote: "1B-H" }));
+  await setDoc(doc(db, "roles", PERSONAS.tecnicoB.email), { accesoTerapiaI131: true }, { merge: true });
+
+  await loguearComo(PERSONAS.tecnicoB);
+  await assertPermissionDenied(() =>
+    setDoc(doc(db, "actas", `capsula_${capsulaRef.id}_1`), {
+      tipo: "i131_extraccion", fecha: serverTimestamp(), sedeId: SEDE_B, usuarioEmail: PERSONAS.tecnicoB.email,
+      viales: [{ vialId: capsulaRef.id }], actividadCalculada: 1000, actividadMedida: 980,
+      usoCapsulaDe: capsulaRef.id, intentoNro: "1",
+    })
+  );
+
+  await loguearComo(PERSONAS.admin);
+  await setDoc(doc(db, "roles", PERSONAS.tecnicoB.email), { accesoTerapiaI131: false }, { merge: true });
+});
+
+test("control positivo: stock hijo con proveedor presente (no se exige, pero tampoco rompe) -- aceptado", async () => {
+  await loguearComo(PERSONAS.admin);
+  const madreRef = await addDoc(collection(db, "actas"), madreBase({ usuarioEmail: PERSONAS.admin.email, lote: "1B-I" }));
+  const { hijoRef } = await crearHijoConPreparacion({
+    madreId: madreRef.id, usuarioEmail: PERSONAS.admin.email,
+    overridesHijo: { proveedor: "Lab Casero" },
+  });
+  const snap = await getDoc(hijoRef);
+  assert.ok(snap.exists());
+  assert.equal(snap.data().proveedor, "Lab Casero");
+});
+
+// Cota gruesa de actividad (actividadCalibrada del hijo vs. actividadCalculada
+// de su preparación, ±50%) -- ver archivo:línea de la verificación de
+// unidades en el informe.
+test("control positivo: cota de actividad hijo vs. preparación DENTRO de ±50% -- aceptado", async () => {
+  await loguearComo(PERSONAS.admin);
+  const madreRef = await addDoc(collection(db, "actas"), madreBase({ usuarioEmail: PERSONAS.admin.email, lote: "1B-COTA-OK" }));
+  // prep.actividadCalculada = 90 (default) -> diff = 30, tope = 0.5*90 = 45.
+  const { hijoRef } = await crearHijoConPreparacion({
+    madreId: madreRef.id, usuarioEmail: PERSONAS.admin.email,
+    overridesHijo: { actividadCalibrada: 120 },
+  });
+  const snap = await getDoc(hijoRef);
+  assert.ok(snap.exists());
+});
+
+test("cota de actividad: hijo x1000 respecto de la preparación -- rechazado", async () => {
+  await loguearComo(PERSONAS.admin);
+  const madreRef = await addDoc(collection(db, "actas"), madreBase({ usuarioEmail: PERSONAS.admin.email, lote: "1B-COTA-1000" }));
+  await assertPermissionDenied(() =>
+    crearHijoConPreparacion({
+      madreId: madreRef.id, usuarioEmail: PERSONAS.admin.email,
+      overridesHijo: { actividadCalibrada: 90000 },
+    })
+  );
+});
+
+test("cota de actividad: hijo x0,001 respecto de la preparación -- rechazado", async () => {
+  await loguearComo(PERSONAS.admin);
+  const madreRef = await addDoc(collection(db, "actas"), madreBase({ usuarioEmail: PERSONAS.admin.email, lote: "1B-COTA-0001" }));
+  await assertPermissionDenied(() =>
+    crearHijoConPreparacion({
+      madreId: madreRef.id, usuarioEmail: PERSONAS.admin.email,
+      overridesHijo: { actividadCalibrada: 0.09 },
+    })
+  );
+});
+
+// Consistencia de volúmenes (volumenInicial == volumenAlicuota +
+// volumenDiluyente, redondeado a 3 decimales -- unidadesI131.js:31-33).
+test("control positivo: volumenInicial == volumenAlicuota + volumenDiluyente -- aceptado", async () => {
+  await loguearComo(PERSONAS.admin);
+  const madreRef = await addDoc(collection(db, "actas"), madreBase({ usuarioEmail: PERSONAS.admin.email, lote: "1B-VOL-OK" }));
+  const { hijoRef } = await crearHijoConPreparacion({ madreId: madreRef.id, mlExtraidos: 0.61, volumenDiluyente: 100, usuarioEmail: PERSONAS.admin.email });
+  const snap = await getDoc(hijoRef);
+  assert.ok(snap.exists());
+  assert.equal(snap.data().volumenInicial, 100.61);
+});
+
+test("volúmenes inconsistentes: volumenInicial no coincide con alicuota + diluyente -- rechazado", async () => {
+  await loguearComo(PERSONAS.admin);
+  const madreRef = await addDoc(collection(db, "actas"), madreBase({ usuarioEmail: PERSONAS.admin.email, lote: "1B-VOL-BAD" }));
+  await assertPermissionDenied(() =>
+    crearHijoConPreparacion({
+      madreId: madreRef.id, mlExtraidos: 0.61, volumenDiluyente: 100, usuarioEmail: PERSONAS.admin.email,
+      overridesHijo: { volumenInicial: 50 },
+    })
+  );
+});
+
+test("volumenDiluyente negativo -- rechazado", async () => {
+  await loguearComo(PERSONAS.admin);
+  const madreRef = await addDoc(collection(db, "actas"), madreBase({ usuarioEmail: PERSONAS.admin.email, lote: "1B-VOL-NEG" }));
+  // volumenInicial = 0.61 + (-0.3) = 0.31: POSITIVO y consistente con la
+  // suma, a propósito -- para que lo único que falle sea volumenDiluyente
+  // >= 0, no la consistencia ni el volumenInicial > 0 de la rama 'solucion'.
+  await assertPermissionDenied(() =>
+    crearHijoConPreparacion({
+      madreId: madreRef.id, mlExtraidos: 0.61, volumenDiluyente: -0.3, usuarioEmail: PERSONAS.admin.email,
+      overridesHijo: { volumenInicial: 0.31 },
+    })
+  );
+});
+
+test("control positivo: volumenDiluyente == 0 -- aceptado", async () => {
+  await loguearComo(PERSONAS.admin);
+  const madreRef = await addDoc(collection(db, "actas"), madreBase({ usuarioEmail: PERSONAS.admin.email, lote: "1B-VOL-0" }));
+  const { hijoRef } = await crearHijoConPreparacion({ madreId: madreRef.id, mlExtraidos: 0.61, volumenDiluyente: 0, usuarioEmail: PERSONAS.admin.email });
+  const snap = await getDoc(hijoRef);
+  assert.ok(snap.exists());
+  assert.equal(snap.data().volumenDiluyente, 0);
+});
+// =====================================================================
+
 // Resultados de %Captación (Parte B): mismo gate estricto que Stock de
 // viales (lectura y escritura, ver esTipoStockI131), vinculado por
 // dosisActaId al registro diagnóstico original.
