@@ -1,5 +1,5 @@
 import { describe, test, expect } from "vitest";
-import { calcularCapsulaOficial, estadoCapsula, redondearActividadOficial, validarRangoFechaAdministracionCapsula, siguienteIntentoCapsula, fechaCapsulaEsFutura } from "./capsulaI131.js";
+import { calcularCapsulaOficial, estadoCapsula, redondearActividadOficial, siguienteIntentoCapsula, fechaCapsulaEsFutura } from "./capsulaI131.js";
 
 describe("redondearActividadOficial() -- 2 decimales, Math.round(x*100)/100", () => {
   test("ya redondo -- sin cambios", () => {
@@ -57,50 +57,6 @@ describe("calcularCapsulaOficial() -- D11, plan madre/hijo I-131", () => {
     expect(r.bloqueado).toBe(true);
     expect(r.actividadOficial).toBeNull();
     expect(r.corregida).toBe(false);
-  });
-});
-
-describe("validarRangoFechaAdministracionCapsula() -- D16, plan madre/hijo I-131 (Etapa 3b-2b)", () => {
-  test("hoy -- permitida, para cualquiera", () => {
-    const r = validarRangoFechaAdministracionCapsula({ fechaAdministracion: "2026-11-09", hoy: "2026-11-09", esAdmin: false, motivo: "" });
-    expect(r).toEqual({ ok: true, esRetroactiva: false });
-  });
-
-  test("hoy + 3 días -- permitida, para cualquiera (borde del rango)", () => {
-    const r = validarRangoFechaAdministracionCapsula({ fechaAdministracion: "2026-11-12", hoy: "2026-11-09", esAdmin: false, motivo: "" });
-    expect(r).toEqual({ ok: true, esRetroactiva: false });
-  });
-
-  test("hoy + 4 días -- bloqueada, incluso para admin", () => {
-    const r = validarRangoFechaAdministracionCapsula({ fechaAdministracion: "2026-11-13", hoy: "2026-11-09", esAdmin: true, motivo: "cualquiera" });
-    expect(r.ok).toBe(false);
-    expect(r.razon).toBe("futura");
-    expect(r.mensaje).toMatch(/no puede ser más de 3 días en el futuro/i);
-  });
-
-  test("fecha pasada, SIN admin -- bloqueada (un técnico nunca puede)", () => {
-    const r = validarRangoFechaAdministracionCapsula({ fechaAdministracion: "2026-11-08", hoy: "2026-11-09", esAdmin: false, motivo: "" });
-    expect(r.ok).toBe(false);
-    expect(r.razon).toBe("pasada_sin_admin");
-    expect(r.mensaje).toMatch(/sólo un admin/i);
-  });
-
-  test("fecha pasada, admin SIN motivo -- bloqueada", () => {
-    const r = validarRangoFechaAdministracionCapsula({ fechaAdministracion: "2026-11-08", hoy: "2026-11-09", esAdmin: true, motivo: "" });
-    expect(r.ok).toBe(false);
-    expect(r.razon).toBe("pasada_sin_motivo");
-    expect(r.mensaje).toMatch(/ingresá un motivo/i);
-  });
-
-  test("fecha pasada, admin SIN motivo (sólo espacios) -- bloqueada, igual que vacío", () => {
-    const r = validarRangoFechaAdministracionCapsula({ fechaAdministracion: "2026-11-08", hoy: "2026-11-09", esAdmin: true, motivo: "   " });
-    expect(r.ok).toBe(false);
-    expect(r.razon).toBe("pasada_sin_motivo");
-  });
-
-  test("fecha pasada, admin CON motivo -- permitida, marcada como retroactiva", () => {
-    const r = validarRangoFechaAdministracionCapsula({ fechaAdministracion: "2026-11-08", hoy: "2026-11-09", esAdmin: true, motivo: "Carga demorada" });
-    expect(r).toEqual({ ok: true, esRetroactiva: true });
   });
 });
 

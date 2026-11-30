@@ -75,4 +75,13 @@ describe("fmtOficialDosUnidades() -- las DOS unidades a la vez, sin '.0' sobrant
   test("0 mCi -- '0 mCi / 0 µCi', nunca '0.0'", () => {
     expect(fmtOficialDosUnidades(0)).toBe("0 mCi / 0 µCi");
   });
+
+  // Hallazgo real (29/11): un uso de cápsula viejo/incompleto, sin
+  // actividadCalculada/actividadMedida, crasheaba toda la pantalla
+  // (undefined.toFixed() tira TypeError) -- nunca debe romper, mismo
+  // criterio que mCiATextoMicroCi (muestra "NaN", no revienta la UI).
+  test("undefined -- NO crashea, muestra 'NaN mCi / NaN µCi' (dato faltante, nunca inventado)", () => {
+    expect(() => fmtOficialDosUnidades(undefined)).not.toThrow();
+    expect(fmtOficialDosUnidades(undefined)).toBe("NaN mCi / NaN µCi");
+  });
 });

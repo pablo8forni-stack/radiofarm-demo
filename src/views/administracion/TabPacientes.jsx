@@ -36,7 +36,7 @@ import { useLotesDisponibles } from "../../hooks/useLotesDisponibles.js";
 import { useActasDesdeFecha } from "../../hooks/useActasDesdeFecha.js";
 import { useAhoraAlVolverVisible } from "../../hooks/useAhoraAlVolverVisible.js";
 import { aFecha, estaDecaidaExtraccion, fechaMenosMargenDias } from "../../helpers/decaimientoI131.js";
-import { mCiATextoMicroCi, pareceErrorDeUnidad, fmtOficialDosUnidades } from "../../helpers/unidadesI131.js";
+import { pareceErrorDeUnidad, fmtOficialDosUnidades } from "../../helpers/unidadesI131.js";
 import { vialMadreHijoHabilitada } from "../../helpers/flags.js";
 import { estadoCapsula, calcularCapsulaOficial, fechaCapsulaEsFutura, siguienteIntentoCapsula } from "../../helpers/capsulaI131.js";
 
@@ -1010,15 +1010,29 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
     const todas = [...ablativaParaVinculacion, ...dosisParaVinculacion, ...dosisBarridoParaVinculacion];
     return new Set(todas.filter((a) => a.extraccionId && !anulaciones.has(a.id)).map((a) => a.extraccionId));
   }, [ablativaParaVinculacion, dosisParaVinculacion, dosisBarridoParaVinculacion, anulaciones]);
-  // !e.hijoId (29/11, Etapa 3b-2b, punto D) -- excluye SÓLO preparaciones
-  // de stock hijo (i131_extraccion con hijoId, ver prepararHijo/actas.js):
-  // esas describen una dilución interna de stock, nunca algo que se le
-  // haya extraído a un paciente. Un USO de cápsula (usoCapsulaDe) es,
-  // igual que cualquier extracción normal, algo real que salió para un
-  // paciente -- a propósito SIGUE disponible acá, nunca excluido.
+  // !e.hijoId -- excluye SIEMPRE preparaciones de stock hijo (i131_extraccion
+  // con hijoId, ver prepararHijo/actas.js): describen una dilución interna
+  // de stock, nunca algo que se le haya extraído a un paciente.
+  //
+  // !e.usoCapsulaDe (Etapa B4, 29/11, AJUSTE -- antes, 3b-2b/B3, un uso de
+  // cápsula SÍ se ofrecía acá igual que cualquier extracción normal). Deja
+  // de tener sentido porque ahora cada uso nace JUNTO a su dosis
+  // (crearDosisConUsoCapsula, actas.js) -- nunca suelto, esperando que una
+  // dosis lo elija después. Si la dosis se anula, el uso queda huérfano
+  // pero SIGUE sin anular (D17 lo bloquea hasta que se anule el uso
+  // también) -- y sin este filtro, REAPARECERÍA acá listo para vincularse
+  // a una dosis NUEVA, lo que D17/el flujo de "Cápsula de stock" no
+  // esperan. Confirmado leyendo el código (no hipótesis): extraccionesYaVinculadasIds
+  // sólo excluye un extraccionId mientras la acta que lo referencia esté
+  // SIN anular (`!anulaciones.has(a.id)`, arriba) -- apenas se anula la
+  // dosis, el uso sale de ese Set y, sin este filtro nuevo, pasaría todos
+  // los demás filtros de abajo (no tiene hijoId, no está anulado él
+  // mismo) y reaparecería en este picker. El camino correcto para
+  // re-vincularlo es anular el uso (D17 ya lo exige) y recargar la dosis
+  // con "Cápsula de stock" (abajo), no desde este picker viejo.
   const extraccionesDisponibles = useMemo(() => {
     return extraccionesI131
-      .filter((e) => !e.hijoId && !anulaciones.has(e.id) && !extraccionesYaVinculadasIds.has(e.id) && !estaDecaidaExtraccion(e, ahoraVinculaciones))
+      .filter((e) => !e.hijoId && e.usoCapsulaDe == null && !anulaciones.has(e.id) && !extraccionesYaVinculadasIds.has(e.id) && !estaDecaidaExtraccion(e, ahoraVinculaciones))
       .sort((a, b) => tsMillis(b.fecha) - tsMillis(a.fecha));
   }, [extraccionesI131, anulaciones, extraccionesYaVinculadasIds, ahoraVinculaciones]);
   // "Cápsula de stock" (Etapa B3, 29/11) -- 3ª opción XOR, detrás de
@@ -1047,7 +1061,7 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
   const capsulaEsFutura = capsulaSeleccionada ? fechaCapsulaEsFutura(fechaParaOficialCapsula, hoy()) : false;
   const bloqueoCapsula = !capsulaSeleccionada ? null
     : oficialCapsula?.bloqueado ? "La fecha de administración no puede ser anterior a la fecha de la etiqueta de la cápsula."
-    : capsulaEsFutura ? "La fecha de administración no puede ser futura."
+    : capsulaEsFutura ? "La fecha real de atención no puede ser futura cuando se usa una cápsula de stock."
     : null;
   function etiquetaExtraccion(e) {
     const lotes = (e.viales || []).map((p) => vialesI131PorId.get(p.vialId)?.lote || "?").join(", ");
@@ -2166,17 +2180,11 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
                     const id = e.target.value;
                     setExtraccionVinculada(id);
                     if (id) { setSinExtraccionVial(false); setCapsulaElegida(""); }
-                    // D13 (29/11, Etapa 3b-2b): sugerir el valor OFICIAL de
-                    // un uso de cápsula (actividadCalculada) -- SOLO en
-                    // este momento (elegir la extracción), nunca en un
-                    // efecto reactivo, y SOLO si el campo sigue vacío
-                    // (nunca pisa lo que la técnica ya tipeó). Las
-                    // preparaciones de stock hijo (e.hijoId) ya quedaron
-                    // afuera de extraccionesDisponibles más arriba.
-                    if (id && !actividadAdministrada) {
-                      const elegida = extraccionesDisponibles.find((ex) => ex.id === id);
-                      if (elegida?.usoCapsulaDe != null) setActividadAdministrada(String(elegida.actividadCalculada));
-                    }
+                    // D13 del picker VIEJO (3b-2b) -- ELIMINADO (Etapa B4):
+                    // extraccionesDisponibles ya no incluye ningún
+                    // usoCapsulaDe (ver el filtro de arriba), así que esta
+                    // rama nunca podía dispararse de verdad. El D13 que
+                    // sigue vivo es el de "Cápsula de stock", más abajo.
                   }}
                 >
                   <option value="">Seleccionar...</option>
@@ -2184,25 +2192,6 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
                     <option key={e.id} value={e.id}>{etiquetaExtraccion(e)}</option>
                   ))}
                 </Sel>
-                {/* Aviso no bloqueante (punto D) -- sólo tiene sentido
-                    comparando contra el valor OFICIAL de un uso de
-                    cápsula; una extracción normal no tiene ese concepto
-                    (su "calculado" ya se comparó en su propia pantalla,
-                    VialDetalle.jsx, al momento de cargarla). */}
-                {(() => {
-                  const elegida = extraccionesDisponibles.find((ex) => ex.id === extraccionVinculada);
-                  if (!elegida || elegida.usoCapsulaDe == null || !actividadAdministrada) return null;
-                  const administradaNum = parseFloat(actividadAdministrada) || 0;
-                  if (Math.abs(administradaNum - elegida.actividadCalculada) <= elegida.actividadCalculada * 0.15) return null;
-                  return (
-                    <div className="text-sm text-amber-700 font-semibold bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
-                      La actividad administrada difiere del valor oficial de la cápsula en más de un 15% ({mCiATextoMicroCi(administradaNum)} administrado vs. {mCiATextoMicroCi(elegida.actividadCalculada)} oficial). Se guarda igual, sin ocultar la diferencia.
-                      {pareceErrorDeUnidad(administradaNum, elegida.actividadCalculada) && (
-                        <div className="mt-1">Parece un error de unidad: revisá si el valor está en µCi o mCi.</div>
-                      )}
-                    </div>
-                  );
-                })()}
                 {/* "Cápsula de stock" (Etapa B3, 29/11) -- 3ª opción XOR,
                     SOLO detrás de la bandera: bandera apagada, este
                     bloque entero no existe, idéntico a antes de esta

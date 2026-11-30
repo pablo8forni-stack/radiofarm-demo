@@ -736,7 +736,13 @@ export function TabStockViales({ catalogo, usuario, esAdmin, onToast }) {
             <Input label="Lote (como viene del proveedor)" value={formMadre.lote} onChange={(e) => setFormMadre((f) => ({ ...f, lote: e.target.value }))} placeholder="Ej: 22/24 (4-17992)" />
             <Input label="Fecha y hora de calibración" type="datetime-local" value={formMadre.fechaCalibracion} onChange={(e) => setFormMadre((f) => ({ ...f, fechaCalibracion: e.target.value }))} />
             <Input label="Actividad calibrada (mCi)" type="number" min={0} step={0.1} value={formMadre.actividadCalibrada} onChange={(e) => setFormMadre((f) => ({ ...f, actividadCalibrada: e.target.value }))} placeholder="1000" />
-            <Input label="Proveedor" value={formMadre.proveedor} onChange={(e) => setFormMadre((f) => ({ ...f, proveedor: e.target.value }))} placeholder="Ej: IPEN" />
+            {/* MAYÚSCULAS mientras se tipea (29/11, Etapa B4, pedido de
+                Pablo) -- lo que se VE es lo que se guarda, sin sorpresa al
+                revisar después (antes sólo se normalizaba al guardar,
+                TabStockViales.jsx#guardarStockMadre, igual de mayúscula al
+                final pero el campo mostraba lo tipeado tal cual mientras
+                tanto). */}
+            <Input label="Proveedor" value={formMadre.proveedor} onChange={(e) => setFormMadre((f) => ({ ...f, proveedor: e.target.value.toUpperCase() }))} placeholder="Ej: IPEN" />
             {/* Un stock madre es LO QUE LLEGA -- volumen RECIBIDO tal cual,
                 nunca calculado desde alícuota+diluyente (eso es la
                 dilución del stock hijo, Etapa 3b-2). Sólo aplica a

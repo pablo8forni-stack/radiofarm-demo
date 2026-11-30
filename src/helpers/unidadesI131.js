@@ -53,8 +53,14 @@ export function pareceErrorDeUnidad(actividadMedidaMCi, actividadCalculadaMCi) {
 // descarta los ceros de más -- "100.00" -> 100 -> "100", "14.50" -> 14.5
 // -> "14.5") -- mismo motivo que redondearActividadOficial (capsulaI131.js)
 // para el redondeo en sí, esto sólo cambia cómo se MUESTRA.
+// Number(n) ANTES de .toFixed() (29/11, hallazgo real -- un uso de
+// cápsula viejo/incompleto sin actividadCalculada/actividadMedida crasheaba
+// toda la pantalla: undefined.toFixed() tira TypeError, mientras que
+// Number(undefined).toFixed(2) da "NaN" sin tirar -- mismo criterio que
+// mCiATextoMicroCi, que nunca crashea con datos faltantes, sólo muestra
+// "NaN µCi" en vez de romper la pantalla entera).
 function fmtSinCeroSobrante(n) {
-  return Number(n.toFixed(2)).toString();
+  return Number(Number(n).toFixed(2)).toString();
 }
 export function fmtOficialDosUnidades(actividadOficialMCi) {
   return `${fmtSinCeroSobrante(actividadOficialMCi)} mCi / ${fmtSinCeroSobrante(actividadOficialMCi * 1000)} µCi`;

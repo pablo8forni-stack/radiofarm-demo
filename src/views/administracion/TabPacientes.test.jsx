@@ -587,7 +587,12 @@ describe("TabPacientes -- 'Extracción relacionada' también oculta las decaída
 // (nunca reactivo) y SOLO si el campo está vacío (nunca pisa lo ya
 // tipeado). El picker excluye preparaciones de stock hijo (hijoId) pero
 // NO usos de cápsula (usoCapsulaDe) -- ver extraccionesDisponibles.
-describe("TabPacientes -- D13: sugerencia de actividad administrada desde un uso de cápsula (Etapa 3b-2b)", () => {
+// Etapa B4 (29/11, AJUSTE): el picker viejo "Extracción relacionada" ya NO
+// ofrece usos de cápsula -- antes (3b-2b/B3) sí los ofrecía, con su propio
+// D13 (sugerir el oficial). Ese D13 queda muerto (nunca puede dispararse,
+// el uso nunca llega al picker); el D13 que sigue vivo es el de "Cápsula
+// de stock" (ver su propio describe, Etapa B3, más abajo).
+describe("TabPacientes -- 'Extracción relacionada' excluye usos de cápsula (Etapa B4)", () => {
   async function abrirPickerI131(user) {
     render(<TabPacientes catalogo={catalogo} usuario={usuarioConAccesoI131} esAdmin={false} onToast={vi.fn()} nav={null} />);
     await user.click(await screen.findByText("+ Manual"));
@@ -599,52 +604,38 @@ describe("TabPacientes -- D13: sugerencia de actividad administrada desde un uso
   beforeEach(() => {
     actasI131PorTipo.i131_vial = [];
     actasI131PorTipo.i131_extraccion = [
-      { id: "uso-cap1", tipo: "i131_extraccion", fecha: new Date(), actividadMedida: 90, actividadCalculada: 91.72, usoCapsulaDe: "capsula-1", viales: [{ vialId: "capsula-1" }] },
+      { id: "uso-cap1", tipo: "i131_extraccion", fecha: new Date(), actividadMedida: 90, actividadCalculada: 91.72, usoCapsulaDe: "capsula-1", dosisActaId: "dosis-1", viales: [{ vialId: "capsula-1" }] },
       { id: "ex-normal1", tipo: "i131_extraccion", fecha: new Date(), actividadMedida: 50, actividadCalculada: 50, viales: [{ vialId: "v-normal" }] },
       { id: "prep-hijo1", tipo: "i131_extraccion", fecha: new Date(), actividadMedida: 48, actividadCalculada: 50, hijoId: "hijo-1", viales: [{ vialId: "madre-1" }] },
     ];
   });
   afterEach(() => { actasI131PorTipo = {}; actasI131Callbacks = {}; anulacionesParaTest = []; });
 
-  test("el picker excluye preparaciones (hijoId) pero SÍ ofrece un uso de cápsula", async () => {
+  test("el picker excluye preparaciones (hijoId) Y usos de cápsula (usoCapsulaDe), ofrece una extracción normal", async () => {
     const user = userEvent.setup();
     await abrirPickerI131(user);
     const valores = Array.from(labelInput("Extracción relacionada").querySelectorAll("option")).map((o) => o.value);
-    expect(valores).toContain("uso-cap1");
-    expect(valores).toContain("ex-normal1");
+    expect(valores).not.toContain("uso-cap1");
     expect(valores).not.toContain("prep-hijo1");
+    expect(valores).toContain("ex-normal1");
   });
 
-  test("al elegir un uso de cápsula con el campo vacío -- sugiere el valor oficial (actividadCalculada)", async () => {
+  // Hallazgo real, verificado con evidencia (pedido explícito de Pablo):
+  // SIN el filtro !e.usoCapsulaDe de arriba, anular la dosis que
+  // referencia al uso lo saca de extraccionesYaVinculadasIds (ese Set
+  // sólo excluye mientras la acta que lo referencia esté sin anular,
+  // !anulaciones.has(a.id)) -- y el uso, que NUNCA se anula a sí mismo
+  // sólo porque su dosis se anuló, pasaría todos los demás filtros
+  // (no tiene hijoId, no está anulado él mismo) y REAPARECERÍA acá. Este
+  // test prueba que, CON el filtro nuevo, sigue excluido aunque la dosis
+  // que lo vinculaba ya esté anulada -- exactamente el escenario que sin
+  // el fix hubiera fallado.
+  test("tras anular la dosis que lo vinculaba, el uso de cápsula SIGUE excluido (no reaparece)", async () => {
+    anulacionesParaTest = [{ anulaId: "dosis-1", motivo: "Corrección de prueba" }];
     const user = userEvent.setup();
     await abrirPickerI131(user);
-    await user.selectOptions(labelInput("Extracción relacionada"), "uso-cap1");
-    expect(labelInput("Actividad administrada (mCi)").value).toBe("91.72");
-  });
-
-  test("al elegir un uso de cápsula con el campo YA tipeado -- NO lo pisa", async () => {
-    const user = userEvent.setup();
-    await abrirPickerI131(user);
-    await user.type(labelInput("Actividad administrada (mCi)"), "5");
-    await user.selectOptions(labelInput("Extracción relacionada"), "uso-cap1");
-    expect(labelInput("Actividad administrada (mCi)").value).toBe("5");
-  });
-
-  test("al elegir una extracción NORMAL (sin usoCapsulaDe) -- no sugiere nada", async () => {
-    const user = userEvent.setup();
-    await abrirPickerI131(user);
-    await user.selectOptions(labelInput("Extracción relacionada"), "ex-normal1");
-    expect(labelInput("Actividad administrada (mCi)").value).toBe("");
-  });
-
-  test("aviso NO bloqueante si el valor final difiere del oficial en más de un 15%", async () => {
-    const user = userEvent.setup();
-    await abrirPickerI131(user);
-    await user.selectOptions(labelInput("Extracción relacionada"), "uso-cap1");
-    const input = labelInput("Actividad administrada (mCi)");
-    await user.clear(input);
-    await user.type(input, "50"); // bien lejos de 91.72 (oficial)
-    expect(await screen.findByText(/difiere del valor oficial de la cápsula en más de un 15%/)).toBeTruthy();
+    const valores = Array.from(labelInput("Extracción relacionada").querySelectorAll("option")).map((o) => o.value);
+    expect(valores).not.toContain("uso-cap1");
   });
 });
 

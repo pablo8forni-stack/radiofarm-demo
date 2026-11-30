@@ -3,7 +3,7 @@ import { db } from "../../firebase.js";
 import { conMensajeDeContingencia } from "../../helpers/erroresRed.js";
 import { hoy, fmtFechaISO } from "../../helpers/formato.js";
 import { normalizarLoteSeisDigitos } from "../../helpers/lote.js";
-import { calcularCapsulaOficial, validarRangoFechaAdministracionCapsula, fechaCapsulaEsFutura } from "../../helpers/capsulaI131.js";
+import { calcularCapsulaOficial, fechaCapsulaEsFutura } from "../../helpers/capsulaI131.js";
 import { construirPayloadUsoCapsula } from "../../helpers/vialMadreHijoI131.js";
 
 const actasCol = collection(db, "actas");
@@ -470,79 +470,6 @@ export function prepararHijo({ hijo, preparacion }) {
   return batch.commit().then(() => ({ hijoId: hijoRef.id, prepId: prepRef.id }));
 }
 
-// usarCapsula: mismo esquema de intento secuencial 1..5 que
-// administrarLoteDosisUnicaTransaction (mibgLotes.js) ya usa para MIBG/
-// Lutecio-177 -- id determinístico `capsula_${vialId}_${n}`, se busca el
-// primer intento SIN acta creada todavía, verificando de paso que ningún
-// intento anterior siga activo (existe y no anulado). A diferencia de esa
-// función, acá NO hay ficha de paciente que resolver -- el uso de la
-// cápsula es una extracción más (como cualquier i131_extraccion), la
-// ficha/nombre/DNI del paciente viven en el acta de dosis que se vincula
-// DESPUÉS por extraccionId (D13, ya confirmado sin cambio de reglas).
-// Regla de negocio confirmada por Pablo (28/11, revisión): la actividad y
-// la fecha de la ETIQUETA son las YA cargadas en el ingreso del madre
-// cápsula (actividadCalibrada/fechaCalibracion) -- NUNCA se vuelven a
-// tipear acá. Se leen DEL VIAL dentro de la MISMA transacción (mismo
-// tx.get ya usado para chequear forma/anulación), así que
-// calcularCapsulaOficial también corre adentro, y si bloquea
-// (diasDiferencia < 0) se tira el error ANTES de cualquier tx.set --
-// ninguna escritura queda a mitad de camino.
-// fmtFechaISO (formato.js) convierte el Timestamp guardado a "YYYY-MM-DD"
-// en horario LOCAL (getFullYear/getMonth/getDate, nunca UTC) -- mismo
-// anti-corrimiento que diasV/diferenciaDias; verificado que
-// fechaCalibracion se guarda como Date/Timestamp (TabStockViales.jsx:283,
-// `new Date(formVial.fechaCalibracion)` sobre un <input type=
-// "datetime-local">, sin sufijo de zona -- se interpreta en horario LOCAL
-// al crear el Date, y fmtFechaISO lo vuelve a leer con los mismos
-// getters locales, así que el día no se corre en ninguna de las 2 puntas).
-const CAP_INTENTOS_CAPSULA = 5;
-
-export function usarCapsula(vialId, datos) {
-  const { fechaAdministracion, actividadMedida, unidadActividadMedida, sedeId, usuarioEmail, esAdmin, motivo } = datos;
-  return conMensajeDeContingencia(() =>
-    runTransaction(db, async (tx) => {
-      const vialSnap = await tx.get(doc(actasCol, vialId));
-      if (!vialSnap.exists()) throw new Error("Este stock de cápsula no existe.");
-      const vial = vialSnap.data();
-      if (vial.forma !== "capsula") throw new Error("Este vial no es un stock de cápsula.");
-      const anulaVialSnap = await tx.get(doc(actasCol, `anula_${vialId}`));
-      if (anulaVialSnap.exists()) throw new Error("Esta cápsula fue anulada -- no se puede usar.");
-
-      const actividadEtiqueta = vial.actividadCalibrada;
-      const fechaEtiqueta = fmtFechaISO(vial.fechaCalibracion);
-      const oficial = calcularCapsulaOficial({ actividadEtiqueta, fechaEtiqueta, fechaAdministracion });
-      if (oficial.bloqueado) {
-        throw new Error("La fecha de administración no puede ser anterior a la fecha de la etiqueta de la cápsula.");
-      }
-      // D16 (29/11, Etapa 3b-2b): rango de la fecha de administración,
-      // SIEMPRE relativo a HOY -- independiente del chequeo de arriba
-      // (D11, relativo a la fecha de la ETIQUETA). D11 se evalúa primero
-      // porque es un error de carga sobre el propio dato de la etiqueta;
-      // D16 es una política de ventana operativa, evaluada después.
-      const rango = validarRangoFechaAdministracionCapsula({ fechaAdministracion, hoy: hoy(), esAdmin, motivo });
-      if (!rango.ok) throw new Error(rango.mensaje);
-      const payloadUso = construirPayloadUsoCapsula({
-        sedeId, usuarioEmail, vialId,
-        actividadCalculada: oficial.actividadOficial,
-        actividadMedida, unidadActividadMedida,
-        actividadEtiqueta, fechaEtiqueta, fechaAdministracionCapsula: fechaAdministracion, diasDiferencia: oficial.diasDiferencia,
-        motivoFechaRetroactiva: rango.esRetroactiva ? motivo.trim() : undefined,
-      });
-
-      for (let n = 1; n <= CAP_INTENTOS_CAPSULA; n++) {
-        const usoRef = doc(actasCol, `capsula_${vialId}_${n}`);
-        const usoSnap = await tx.get(usoRef);
-        if (!usoSnap.exists()) {
-          tx.set(usoRef, { ...payloadUso, tipo: "i131_extraccion", intentoNro: String(n), fecha: serverTimestamp() });
-          return { id: usoRef.id, intentoNro: String(n) };
-        }
-        const anulaUsoSnap = await tx.get(doc(actasCol, `anula_${usoRef.id}`));
-        if (!anulaUsoSnap.exists()) throw new Error("Esta cápsula ya fue usada -- no se puede volver a usar.");
-      }
-      throw new Error("Esta cápsula ya tuvo demasiadas correcciones de uso -- contactá soporte.");
-    })
-  );
-}
 
 // crearDosisConUsoCapsula -- "propuesta B atómica" (29/11, Etapa B2,
 // aprobada por Pablo): el uso de la cápsula y la dosis de paciente que lo
@@ -597,7 +524,7 @@ export async function crearDosisConUsoCapsula({ tipoDosis, datosDosis, capsula, 
     throw new Error("La fecha de administración no puede ser anterior a la fecha de la etiqueta de la cápsula.");
   }
   if (fechaCapsulaEsFutura(fechaParaOficial, hoy())) {
-    throw new Error("La fecha de administración no puede ser futura.");
+    throw new Error("La fecha real de atención no puede ser futura cuando se usa una cápsula de stock.");
   }
   if (!(intentoNro >= 1 && intentoNro <= 5)) {
     throw new Error("Esta cápsula ya tuvo demasiadas correcciones de uso -- contactá soporte.");
@@ -616,7 +543,11 @@ export async function crearDosisConUsoCapsula({ tipoDosis, datosDosis, capsula, 
   });
 
   const batch = writeBatch(db);
-  batch.set(usoRef, { ...payloadUso, tipo: "i131_extraccion", intentoNro: String(intentoNro), dosisActaId: dosisRef.id, fecha: serverTimestamp() });
+  // pacienteFicha (Etapa B4, 29/11, decisión de Pablo) -- SOLO el número
+  // de ficha, nunca nombre ni DNI (eso vive en la dosis, no hay que
+  // duplicarlo acá) -- VialDetalle.jsx lo lee para "Administrada a ficha
+  // N° X" sin tener que ir a buscar la dosis.
+  batch.set(usoRef, { ...payloadUso, tipo: "i131_extraccion", intentoNro: String(intentoNro), dosisActaId: dosisRef.id, pacienteFicha: datosDosis.pacienteFicha, fecha: serverTimestamp() });
   batch.set(dosisRef, { ...datosDosis, extraccionId: usoRef.id, tipo: tipoDosis, fecha: serverTimestamp() });
   batch.set(fichaUsadaRef(datosDosis.sedeId, datosDosis.pacienteFicha, datosDosis.fichaIntentoNro), datosFichaUsada(datosDosis, tipoDosis, dosisRef.id));
   return batch.commit().then(() => ({ dosisId: dosisRef.id, usoId: usoRef.id }));

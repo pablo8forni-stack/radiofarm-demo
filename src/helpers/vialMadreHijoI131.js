@@ -105,17 +105,18 @@ export function construirPayloadHijo({
 // calcularCapsulaOficial, capsulaI131.js) desde el servicio, nunca se
 // recalcula acá. SIN mlExtraidos (la regla lo prohíbe para este caso,
 // Etapa 1): viales lleva un solo elemento con sólo vialId.
-// motivoFechaRetroactiva (29/11, Etapa 3b-2b, D16): opcional, igual
-// criterio que sedeNombre -- spread condicional, nunca un `undefined`
-// explícito. El servicio (usarCapsula) sólo lo pasa cuando la fecha de
-// administración resultó ser retroactiva (ver validarRangoFechaAdministracionCapsula,
-// capsulaI131.js); en cualquier otro caso el campo queda ausente del doc.
+// Sin motivoFechaRetroactiva (Etapa B4, 29/11, limpieza) -- era de D16
+// (admin + motivo + tope 3 días), que quedó sin sentido y se borró junto
+// con usarCapsula/validarRangoFechaAdministracionCapsula: la fecha ahora
+// es fechaRealAtencion, un campo general sin ese concepto. pacienteFicha/
+// dosisActaId (Etapa B4) se agregan directo en el batch.set() del
+// servicio (crearDosisConUsoCapsula, actas.js), no acá -- no hacía falta
+// tocar esta función para esos 2.
 export function construirPayloadUsoCapsula({
   sedeId, usuarioEmail, vialId,
   actividadCalculada,
   actividadMedida, unidadActividadMedida = "mci",
   actividadEtiqueta, fechaEtiqueta, fechaAdministracionCapsula, diasDiferencia,
-  motivoFechaRetroactiva,
 }) {
   return {
     sedeId, usuarioEmail,
@@ -124,6 +125,5 @@ export function construirPayloadUsoCapsula({
     actividadCalculada,
     actividadMedida: aMCi(actividadMedida, unidadActividadMedida),
     actividadEtiqueta, fechaEtiqueta, fechaAdministracionCapsula, diasDiferencia,
-    ...(motivoFechaRetroactiva != null ? { motivoFechaRetroactiva } : {}),
   };
 }

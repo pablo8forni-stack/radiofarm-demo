@@ -473,6 +473,18 @@ describe("TabStockViales -- bandera PRENDIDA: stock madre/hijo (Etapa 3b-1)", ()
     expect(payload.proveedor).toBe("IPEN"); // 29/11 -- normalizado al guardar
   });
 
+  test("Proveedor se convierte a MAYÚSCULAS mientras se tipea (Etapa B4) -- lo que se ve es lo que se guarda", async () => {
+    FLAG_MADRE_HIJO = true;
+    const user = userEvent.setup();
+    render(<TabStockViales catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} />);
+    await user.click(await screen.findByText("+ Nuevo stock madre"));
+    await user.type(labelInput("Proveedor"), "ipen");
+    // El VALOR EN PANTALLA ya está en mayúsculas apenas se tipea, antes
+    // de guardar -- no sólo al guardar (eso ya estaba cubierto por los
+    // 2 tests de arriba, que sólo miran el payload final).
+    expect(labelInput("Proveedor").value).toBe("IPEN");
+  });
+
   test("guardar con forma cápsula llama altaStockMadre sin ningún campo de volumen", async () => {
     FLAG_MADRE_HIJO = true;
     const { altaStockMadre } = await import("../../services/firestore/actas.js");
