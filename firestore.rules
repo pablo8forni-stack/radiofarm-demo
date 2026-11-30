@@ -654,9 +654,23 @@ service cloud.firestore {
     // apunta hacia atrás a la extracción ya existente -- mismo sentido que
     // dosisActaId en i131_captacion_resultado. get() además del exists()
     // para rechazar un id que exista pero sea de otro tipo de acta.
+    // existsAfter/getAfter (29/11, Etapa B1, aprobado por Pablo -- plan
+    // "propuesta B atómica" de stock madre/hijo I-131): antes usaba
+    // exists()/get() planos, que sólo ven el estado YA confirmado antes de
+    // esta operación -- nunca un doc hermano que se esté creando en el
+    // MISMO writeBatch/transacción (ej.: el uso de una cápsula y la dosis
+    // de paciente que lo referencia por extraccionId, escritos juntos en
+    // un solo batch atómico). Mismo patrón ya usado y probado para
+    // hijo<->preparación (ver 'prep_' + actaId más abajo, Etapa 1b) --
+    // existsAfter/getAfter son un superconjunto de exists/get (también
+    // ven lo YA existente de antes), así que esto no afloja ningún caso
+    // que ya rechazaba: un extraccionId que nunca se crea (ni antes, ni en
+    // este batch) sigue sin existir después tampoco, y un doc de otro
+    // tipo sigue siendo de otro tipo. Confirmado con tests nuevos en
+    // reglas.test.mjs.
     function extraccionI131Valida(extraccionId) {
-      return exists(/databases/$(database)/documents/actas/$(extraccionId)) &&
-        get(/databases/$(database)/documents/actas/$(extraccionId)).data.tipo == 'i131_extraccion';
+      return existsAfter(/databases/$(database)/documents/actas/$(extraccionId)) &&
+        getAfter(/databases/$(database)/documents/actas/$(extraccionId)).data.tipo == 'i131_extraccion';
     }
     // XOR estricto, mismo criterio que sinRadiofarmaco/confirmoSinEgreso:
     // nunca los dos juntos, nunca ninguno -- la cápsula sellada (sin pasar

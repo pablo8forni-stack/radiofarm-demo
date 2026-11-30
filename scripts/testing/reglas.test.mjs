@@ -2176,6 +2176,128 @@ test("D13: una extracción de cápsula (sin mlExtraidos) se vincula desde una do
   assert.ok(snap.exists());
 });
 
+// Etapa B1 (29/11, Pablo aprobó tocar firestore.rules LOCAL -- plan
+// "propuesta B atómica" de stock madre/hijo I-131): uso de cápsula + dosis
+// de paciente + fichasUsadas en un SOLO writeBatch plano, con extraccionId
+// apuntando al uso que se crea en ESE MISMO batch -- extraccionI131Valida
+// ahora usa existsAfter/getAfter (ver firestore.rules) para poder validar
+// esto. Mismo patrón de batch manual que crearHijoConPreparacion más
+// arriba, pero con los 3 docs (uso + dosis + ficha) en vez de 2.
+function fichaUsadaBase(sedeId, pacienteFicha, fichaIntentoNro, actaId, tipo) {
+  return {
+    pacienteFicha, pacienteFichaNum: parseInt(pacienteFicha, 10), fichaIntentoNro,
+    pacienteNombre: "Paciente Batch B1", sedeId, actaId, tipo, fecha: serverTimestamp(),
+  };
+}
+function batchUsoYDosis({ capsulaId, usuarioEmail, intentoNro = "1", extraccionIdOverride, tipoDosis = "i131_dosis_barrido" }) {
+  const usoRef = doc(db, "actas", `capsula_${capsulaId}_${intentoNro}`);
+  const dosisRef = doc(collection(db, "actas"));
+  const pacienteFicha = fichaDePrueba();
+  const fichaRef = doc(db, "fichasUsadas", `${SEDE_A}_${pacienteFicha}_1`);
+  const batch = writeBatch(db);
+  batch.set(usoRef, {
+    tipo: "i131_extraccion", fecha: serverTimestamp(), sedeId: SEDE_A, usuarioEmail,
+    viales: [{ vialId: capsulaId }], actividadCalculada: 100, actividadMedida: 98,
+    usoCapsulaDe: capsulaId, intentoNro,
+  });
+  batch.set(dosisRef, {
+    tipo: tipoDosis, fecha: serverTimestamp(), sedeId: SEDE_A, usuarioEmail,
+    pacienteFicha, fichaIntentoNro: "1", pacienteNombre: "Paciente Batch B1", pacienteDni: "1",
+    actividadAdministrada: 98, unidadActividad: "mCi",
+    extraccionId: extraccionIdOverride !== undefined ? extraccionIdOverride : usoRef.id,
+  });
+  batch.set(fichaRef, fichaUsadaBase(SEDE_A, pacienteFicha, "1", dosisRef.id, tipoDosis));
+  return { batch, usoRef, dosisRef, fichaRef };
+}
+
+test("B1(a): batch uso+dosis+ficha, extraccionId al uso creado en el MISMO batch -- ACEPTADO con TÉCNICO con accesoTerapiaI131", async () => {
+  await loguearComo(PERSONAS.admin);
+  await setDoc(doc(db, "roles", PERSONAS.tecnicoA.email), { accesoTerapiaI131: true }, { merge: true });
+
+  // Cápsula creada POR el propio técnico (no por admin con usuarioEmail
+  // ajeno) -- actaValida exige d.usuarioEmail == request.auth.token.email,
+  // así que hay que crearla ya logueado como tecnicoA.
+  await loguearComo(PERSONAS.tecnicoA);
+  let capsulaRef;
+  try {
+    capsulaRef = await addDoc(collection(db, "actas"), capsulaBase({ usuarioEmail: PERSONAS.tecnicoA.email, lote: "B1-TEC" }));
+    const { batch, dosisRef } = batchUsoYDosis({ capsulaId: capsulaRef.id, usuarioEmail: PERSONAS.tecnicoA.email });
+    await batch.commit();
+    const dosisSnap = await getDoc(dosisRef);
+    assert.ok(dosisSnap.exists());
+  } finally {
+    // SIEMPRE se ejecuta, incluso si la aserción de arriba falla -- evita
+    // dejar accesoTerapiaI131 pegado en `true` para el resto del archivo
+    // (causa real de una falla en cascada encontrada al correr esto: un
+    // test de permisos, mucho más abajo, dependía de que tecnicoA NO
+    // tuviera el flag).
+    await loguearComo(PERSONAS.admin);
+    await setDoc(doc(db, "roles", PERSONAS.tecnicoA.email), { accesoTerapiaI131: false }, { merge: true });
+  }
+});
+
+test("B1(a): mismo batch -- ACEPTADO con ADMIN (con sedeAuditando)", async () => {
+  await loguearComo(PERSONAS.admin);
+  await setSedeAuditando(PERSONAS.admin.email, SEDE_A);
+  const capsulaRef = await addDoc(collection(db, "actas"), capsulaBase({ usuarioEmail: PERSONAS.admin.email, lote: "B1-ADMIN" }));
+  const { batch, dosisRef } = batchUsoYDosis({ capsulaId: capsulaRef.id, usuarioEmail: PERSONAS.admin.email });
+  await batch.commit();
+  const dosisSnap = await getDoc(dosisRef);
+  assert.ok(dosisSnap.exists());
+});
+
+test("B1(b): extraccionId apuntando a un id que NUNCA se crea (ni antes, ni en este batch) -- RECHAZADO", async () => {
+  await loguearComo(PERSONAS.admin);
+  await setSedeAuditando(PERSONAS.admin.email, SEDE_A);
+  const capsulaRef = await addDoc(collection(db, "actas"), capsulaBase({ usuarioEmail: PERSONAS.admin.email, lote: "B1-INEXISTENTE" }));
+  const { batch } = batchUsoYDosis({ capsulaId: capsulaRef.id, usuarioEmail: PERSONAS.admin.email, extraccionIdOverride: "este-id-nunca-se-crea-b1" });
+  await assertPermissionDenied(() => batch.commit());
+});
+
+test("B1(c): extraccionId apunta a un doc creado en el MISMO batch pero de tipo distinto de i131_extraccion -- RECHAZADO", async () => {
+  await loguearComo(PERSONAS.admin);
+  await setSedeAuditando(PERSONAS.admin.email, SEDE_A);
+  const capsulaRef = await addDoc(collection(db, "actas"), capsulaBase({ usuarioEmail: PERSONAS.admin.email, lote: "B1-TIPO-DISTINTO" }));
+  // extraccionId apunta a un i131_vial nuevo, creado en el MISMO batch --
+  // existsAfter() lo encuentra igual (se crea en este batch), pero
+  // getAfter().data.tipo es 'i131_vial', no 'i131_extraccion'.
+  const otroVialRef = doc(collection(db, "actas"));
+  const { batch, dosisRef } = batchUsoYDosis({ capsulaId: capsulaRef.id, usuarioEmail: PERSONAS.admin.email, extraccionIdOverride: otroVialRef.id });
+  batch.set(otroVialRef, vialBase({ usuarioEmail: PERSONAS.admin.email, lote: "B1-VIAL-EN-BATCH" }));
+  await assertPermissionDenied(() => batch.commit());
+  const dosisSnap = await getDoc(dosisRef);
+  assert.ok(!dosisSnap.exists());
+});
+
+test("B1(d): intento n=2 mientras el intento 1 sigue activo y SIN anular -- RECHAZADO (batch completo, no sólo el uso)", async () => {
+  await loguearComo(PERSONAS.admin);
+  await setSedeAuditando(PERSONAS.admin.email, SEDE_A);
+  const capsulaRef = await addDoc(collection(db, "actas"), capsulaBase({ usuarioEmail: PERSONAS.admin.email, lote: "B1-INTENTO2" }));
+  const { batch: batch1 } = batchUsoYDosis({ capsulaId: capsulaRef.id, usuarioEmail: PERSONAS.admin.email });
+  await batch1.commit(); // intento 1: queda activo, sin anular
+
+  const { batch: batch2, dosisRef: dosisRef2 } = batchUsoYDosis({ capsulaId: capsulaRef.id, usuarioEmail: PERSONAS.admin.email, intentoNro: "2" });
+  await assertPermissionDenied(() => batch2.commit());
+  // El batch entero se cae -- la 2ª dosis tampoco quedó escrita.
+  const dosis2Snap = await getDoc(dosisRef2);
+  assert.ok(!dosis2Snap.exists());
+});
+
+test("B1(e): dos batches distintos al MISMO capsula_<vialId>_1 -- el segundo RECHAZADO (create-only)", async () => {
+  await loguearComo(PERSONAS.admin);
+  await setSedeAuditando(PERSONAS.admin.email, SEDE_A);
+  const capsulaRef = await addDoc(collection(db, "actas"), capsulaBase({ usuarioEmail: PERSONAS.admin.email, lote: "B1-CHOQUE" }));
+  const { batch: batch1 } = batchUsoYDosis({ capsulaId: capsulaRef.id, usuarioEmail: PERSONAS.admin.email });
+  await batch1.commit(); // "técnico 1" -- gana la carrera
+
+  // "técnico 2" -- mismo capsula_<id>_1 (no recalculó n a tiempo, caso de
+  // 2 técnicos eligiendo la misma cápsula casi en simultáneo).
+  const { batch: batch2, dosisRef: dosisRef2 } = batchUsoYDosis({ capsulaId: capsulaRef.id, usuarioEmail: PERSONAS.admin.email });
+  await assertPermissionDenied(() => batch2.commit());
+  const dosis2Snap = await getDoc(dosisRef2);
+  assert.ok(!dosis2Snap.exists()); // pierde TODO el batch, no sólo el uso
+});
+
 // Etapa 1b (28/11, Pablo) -- tests negativos adicionales + los 2 controles
 // opcionales (cota de actividad hijo/preparación, consistencia de
 // volúmenes), aplicados tras verificar unidades y redondeo (ver informe).
