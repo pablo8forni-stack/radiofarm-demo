@@ -7,6 +7,35 @@
 import { actividadTeorica } from "./decaimientoI131.js";
 import { diferenciaDias } from "./formato.js";
 
+// D16 (plan madre/hijo, Etapa 3b-2b): rango de la fecha de administración
+// de un USO de cápsula, SIEMPRE relativo a HOY -- a propósito una función
+// DISTINTA de calcularCapsulaOficial/D11 de abajo, que es relativo a la
+// fecha de la ETIQUETA. Futuro: bloqueo duro para cualquiera -- un uso
+// nunca se registra "por adelantado", sin excepción de admin. Pasado
+// (cualquier día antes de hoy): sólo un admin, y sólo con un motivo no
+// vacío (mismo criterio que el motivo de anulación) -- un técnico nunca
+// puede cargar una fecha ya pasada. Pura y testeable a propósito: tanto el
+// servicio (usarCapsula, actas.js) como la pantalla (VialDetalle.jsx)
+// llaman a ESTA MISMA función para no poder desalinearse entre sí (la
+// pantalla bloquea el botón ANTES de llegar al servicio, pero el
+// servicio vuelve a validar igual -- nunca confía sólo en el cliente).
+export function validarRangoFechaAdministracionCapsula({ fechaAdministracion, hoy, esAdmin, motivo }) {
+  const diasDesdeHoy = diferenciaDias(hoy, fechaAdministracion);
+  if (diasDesdeHoy > 3) {
+    return { ok: false, razon: "futura", mensaje: "La fecha de administración no puede ser más de 3 días en el futuro." };
+  }
+  if (diasDesdeHoy < 0) {
+    if (!esAdmin) {
+      return { ok: false, razon: "pasada_sin_admin", mensaje: "Sólo un admin puede registrar una fecha de administración pasada." };
+    }
+    if (!motivo || !motivo.trim()) {
+      return { ok: false, razon: "pasada_sin_motivo", mensaje: "Ingresá un motivo para usar una fecha de administración pasada." };
+    }
+    return { ok: true, esRetroactiva: true };
+  }
+  return { ok: true, esRetroactiva: false };
+}
+
 // D11 (plan madre/hijo): la cápsula se etiqueta con una actividad oficial
 // para un día dado (actividadEtiqueta/fechaEtiqueta). Si se administra otro
 // día, se corrige por decaimiento (diasDiferencia > 0); si se administra

@@ -8,11 +8,22 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { doc, getDoc, setDoc } from "firebase/firestore";
-import { PERSONAS, SEDE_A, db, loguearComo, prepararFixturesGlobales, cerrarConexiones } from "./fixtures.mjs";
-import { altaStockMadre, prepararHijo, usarCapsula, anularActaTransaction, addActaI131Extraccion } from "../../src/services/firestore/actas.js";
+import { PERSONAS, SEDE_A, db, loguearComo, prepararFixturesGlobales, cerrarConexiones, fichaDePrueba } from "./fixtures.mjs";
+import { altaStockMadre, prepararHijo, usarCapsula, anularActaTransaction, addActaI131Extraccion, addActaI131DosisBarrido } from "../../src/services/firestore/actas.js";
 import { construirPayloadMadreSolucion, construirPayloadMadreCapsula, construirPayloadHijo } from "../../src/helpers/vialMadreHijoI131.js";
 import { setSedeAuditando } from "../../src/services/auth.js";
 import { calcularDesglosePorVial } from "../../src/helpers/decaimientoI131.js";
+import { fmtFechaISO } from "../../src/helpers/formato.js";
+
+// isoHoy(offsetDias) -- "YYYY-MM-DD" relativo a la hora REAL del sistema al
+// correr el archivo (sin fake timers acá) -- D16 (Etapa 3b-2b) es relativo
+// a HOY de verdad, así que estos fixtures no pueden usar una fecha fija
+// como "2026-11-09" (quedaría "del pasado" apenas corra un día distinto de
+// cuando se escribió este test -- mismo riesgo de date-drift ya corregido
+// en TabStockViales.test.jsx, 29/11).
+function isoHoy(offsetDias = 0) {
+  return fmtFechaISO(new Date(Date.now() + offsetDias * 24 * 60 * 60 * 1000));
+}
 
 before(async () => {
   await prepararFixturesGlobales();
@@ -195,10 +206,10 @@ test("usarCapsula NO está afectado por este bug -- nunca copia vial.sedeNombre 
   // usarCapsula no lo necesita, nunca lo lee del vial.
   const capsulaId = await altaStockMadre(construirPayloadMadreCapsula({
     sedeId: SEDE_A, usuarioEmail: PERSONAS.admin.email, lote: `CAPSULA-SINNOMBRE-${Date.now()}`, proveedor: "Lab",
-    fechaCalibracion: new Date("2026-11-09T12:00:00"), actividadCalibrada: 100,
+    fechaCalibracion: new Date(), actividadCalibrada: 100,
   }));
   const r = await usarCapsula(capsulaId, {
-    fechaAdministracion: "2026-11-09", actividadMedida: 98, unidadActividadMedida: "mci",
+    fechaAdministracion: isoHoy(0), actividadMedida: 98, unidadActividadMedida: "mci",
     sedeId: SEDE_A, usuarioEmail: PERSONAS.admin.email,
   });
   assert.equal(r.intentoNro, "1");
@@ -211,7 +222,7 @@ test("usarCapsula NO está afectado por este bug -- nunca copia vial.sedeNombre 
 function capsulaDePrueba(overrides = {}) {
   return construirPayloadMadreCapsula({
     sedeId: SEDE_A, usuarioEmail: PERSONAS.admin.email, lote: `CAPSULA-${Date.now()}-${Math.random()}`, proveedor: "Lab",
-    fechaCalibracion: new Date("2026-11-09T12:00:00"), actividadCalibrada: 100,
+    fechaCalibracion: new Date(), actividadCalibrada: 100,
     ...overrides,
   });
 }
@@ -220,7 +231,7 @@ test("usarCapsula (servicio real), 0 días (misma fecha que la etiqueta), intent
   await loguearComo(PERSONAS.admin);
   const capsulaId = await altaStockMadre(capsulaDePrueba());
   const r = await usarCapsula(capsulaId, {
-    fechaAdministracion: "2026-11-09", // misma fecha que fechaCalibracion del vial
+    fechaAdministracion: isoHoy(0), // misma fecha que fechaCalibracion del vial
     actividadMedida: 98, unidadActividadMedida: "mci",
     sedeId: SEDE_A, usuarioEmail: PERSONAS.admin.email,
   });
@@ -231,14 +242,14 @@ test("usarCapsula (servicio real), 0 días (misma fecha que la etiqueta), intent
   assert.equal(usoSnap.data().diasDiferencia, 0);
   assert.equal(usoSnap.data().actividadCalculada, 100); // 0 días -- sin corrección, tal cual el ingreso
   assert.equal(usoSnap.data().actividadEtiqueta, 100); // copia congelada, tomada del vial
-  assert.equal(usoSnap.data().fechaEtiqueta, "2026-11-09");
+  assert.equal(usoSnap.data().fechaEtiqueta, isoHoy(0));
 });
 
 test("usarCapsula: 1 día después de la etiqueta -- corregido por decaimiento y redondeado a 2 decimales", async () => {
   await loguearComo(PERSONAS.admin);
   const capsulaId = await altaStockMadre(capsulaDePrueba());
   const r = await usarCapsula(capsulaId, {
-    fechaAdministracion: "2026-11-10", // 1 día después
+    fechaAdministracion: isoHoy(1), // 1 día después
     actividadMedida: 90, unidadActividadMedida: "mci",
     sedeId: SEDE_A, usuarioEmail: PERSONAS.admin.email,
   });
@@ -254,7 +265,7 @@ test("usarCapsula: actividadCalibrada del madre tipeada en µCi -- la etiqueta c
   const madreSnap = await getDoc(doc(db, "actas", capsulaId));
   assert.equal(madreSnap.data().actividadCalibrada, 100); // confirma que el madre YA quedó en mCi
   const r = await usarCapsula(capsulaId, {
-    fechaAdministracion: "2026-11-09",
+    fechaAdministracion: isoHoy(0),
     actividadMedida: 98, unidadActividadMedida: "mci",
     sedeId: SEDE_A, usuarioEmail: PERSONAS.admin.email,
   });
@@ -266,7 +277,7 @@ test("usarCapsula: actividadCalibrada del madre tipeada en µCi -- la etiqueta c
 test("usarCapsula: doble uso SIN anular el intento 1 -- rechazado (mensaje amigable)", async () => {
   await loguearComo(PERSONAS.admin);
   const capsulaId = await altaStockMadre(capsulaDePrueba());
-  const datosUso = { fechaAdministracion: "2026-11-09", actividadMedida: 98, unidadActividadMedida: "mci", sedeId: SEDE_A, usuarioEmail: PERSONAS.admin.email };
+  const datosUso = { fechaAdministracion: isoHoy(0), actividadMedida: 98, unidadActividadMedida: "mci", sedeId: SEDE_A, usuarioEmail: PERSONAS.admin.email };
   await usarCapsula(capsulaId, datosUso);
   await assert.rejects(() => usarCapsula(capsulaId, datosUso), /ya fue usada/i);
 });
@@ -274,11 +285,71 @@ test("usarCapsula: doble uso SIN anular el intento 1 -- rechazado (mensaje amiga
 test("usarCapsula: anular el uso (intento 1) habilita el intento 2 -- aceptado", async () => {
   await loguearComo(PERSONAS.admin);
   const capsulaId = await altaStockMadre(capsulaDePrueba());
-  const datosUso = { fechaAdministracion: "2026-11-09", actividadMedida: 98, unidadActividadMedida: "mci", sedeId: SEDE_A, usuarioEmail: PERSONAS.admin.email };
+  const datosUso = { fechaAdministracion: isoHoy(0), actividadMedida: 98, unidadActividadMedida: "mci", sedeId: SEDE_A, usuarioEmail: PERSONAS.admin.email };
   const uso1 = await usarCapsula(capsulaId, datosUso);
   await anularActaTransaction({ id: uso1.id, sedeId: SEDE_A, tipo: "i131_extraccion" }, "Corrección de prueba", PERSONAS.admin);
   const uso2 = await usarCapsula(capsulaId, datosUso);
   assert.equal(uso2.intentoNro, "2");
+});
+
+test("usarCapsula: fecha de administración PASADA, admin + motivo -- aceptada (D16)", async () => {
+  await loguearComo(PERSONAS.admin);
+  // Etiqueta 5 días en el real-pasado -- lejos de D11, para ejercitar
+  // sólo D16 (relativo a HOY, independiente de la etiqueta).
+  const capsulaId = await altaStockMadre(capsulaDePrueba({ fechaCalibracion: new Date(Date.now() - 5 * 24 * 60 * 60 * 1000) }));
+  const r = await usarCapsula(capsulaId, {
+    fechaAdministracion: isoHoy(-1), actividadMedida: 98, unidadActividadMedida: "mci",
+    sedeId: SEDE_A, usuarioEmail: PERSONAS.admin.email,
+    esAdmin: true, motivo: "Carga demorada, paciente real de ayer",
+  });
+  assert.equal(r.intentoNro, "1");
+  const usoSnap = await getDoc(doc(db, "actas", r.id));
+  assert.equal(usoSnap.data().motivoFechaRetroactiva, "Carga demorada, paciente real de ayer");
+});
+
+test("usarCapsula: fecha de administración PASADA, SIN admin -- rechazada (D16)", async () => {
+  await loguearComo(PERSONAS.admin);
+  const capsulaId = await altaStockMadre(capsulaDePrueba({ fechaCalibracion: new Date(Date.now() - 5 * 24 * 60 * 60 * 1000) }));
+  await assert.rejects(
+    () => usarCapsula(capsulaId, {
+      fechaAdministracion: isoHoy(-1), actividadMedida: 98, unidadActividadMedida: "mci",
+      sedeId: SEDE_A, usuarioEmail: PERSONAS.admin.email,
+      // esAdmin no se manda -- simula a un técnico (VialDetalle.jsx siempre
+      // resuelve esAdmin desde la prop real del componente).
+    }),
+    /sólo un admin/i
+  );
+});
+
+test("usarCapsula: fecha de administración +4 días en el futuro -- rechazada (D16)", async () => {
+  await loguearComo(PERSONAS.admin);
+  const capsulaId = await altaStockMadre(capsulaDePrueba());
+  await assert.rejects(
+    () => usarCapsula(capsulaId, {
+      fechaAdministracion: isoHoy(4), actividadMedida: 98, unidadActividadMedida: "mci",
+      sedeId: SEDE_A, usuarioEmail: PERSONAS.admin.email, esAdmin: true,
+    }),
+    /no puede ser más de 3 días en el futuro/i
+  );
+});
+
+test("addActaI131DosisBarrido (servicio real) vinculada a extraccionId de un USO DE CÁPSULA -- aceptada (D13)", async () => {
+  await loguearComo(PERSONAS.admin);
+  const capsulaId = await altaStockMadre(capsulaDePrueba());
+  const uso = await usarCapsula(capsulaId, {
+    fechaAdministracion: isoHoy(0), actividadMedida: 98, unidadActividadMedida: "mci",
+    sedeId: SEDE_A, usuarioEmail: PERSONAS.admin.email,
+  });
+  // No valida nada especial de "es un uso de cápsula" del lado de la regla
+  // (vinculoExtraccionI131Valido sólo exige que extraccionId apunte a
+  // CUALQUIER i131_extraccion existente) -- este test confirma justamente
+  // eso: el mismo camino normal acepta un uso de cápsula sin fricción.
+  await addActaI131DosisBarrido({
+    sedeId: SEDE_A, usuarioEmail: PERSONAS.admin.email,
+    pacienteFicha: fichaDePrueba(), fichaIntentoNro: "1", pacienteNombre: "Paciente Cápsula", pacienteDni: "1",
+    actividadAdministrada: 98, unidadActividad: "mCi",
+    extraccionId: uso.id,
+  });
 });
 
 test("usarCapsula: fechaAdministracion ANTERIOR a la de la etiqueta del madre -- bloqueado por el servicio (D11), nada se escribe", async () => {
@@ -286,7 +357,7 @@ test("usarCapsula: fechaAdministracion ANTERIOR a la de la etiqueta del madre --
   const capsulaId = await altaStockMadre(capsulaDePrueba());
   await assert.rejects(
     () => usarCapsula(capsulaId, {
-      fechaAdministracion: "2026-11-08", // 1 día ANTES de fechaCalibracion (2026-11-09)
+      fechaAdministracion: isoHoy(-1), // 1 día ANTES de fechaCalibracion (hoy, ver capsulaDePrueba)
       actividadMedida: 98, unidadActividadMedida: "mci",
       sedeId: SEDE_A, usuarioEmail: PERSONAS.admin.email,
     }),
@@ -373,7 +444,7 @@ test("altaStockMadre/prepararHijo/usarCapsula (servicio real) -- con TÉCNICO (n
 
   const capsulaId = await altaStockMadre(capsulaDePrueba({ usuarioEmail: PERSONAS.tecnicoA.email }));
   const r = await usarCapsula(capsulaId, {
-    fechaAdministracion: "2026-11-09", actividadMedida: 98, unidadActividadMedida: "mci",
+    fechaAdministracion: isoHoy(0), actividadMedida: 98, unidadActividadMedida: "mci",
     sedeId: SEDE_A, usuarioEmail: PERSONAS.tecnicoA.email,
   });
   assert.equal(r.intentoNro, "1", "usarCapsula intento 1 con técnico -- aceptado");

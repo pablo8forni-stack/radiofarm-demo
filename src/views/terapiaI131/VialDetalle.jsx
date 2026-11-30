@@ -3,14 +3,14 @@ import { Badge } from "../../components/ui/Badge.jsx";
 import { Btn } from "../../components/ui/Btn.jsx";
 import { Input } from "../../components/ui/Input.jsx";
 import { Sel } from "../../components/ui/Sel.jsx";
-import { fmtF, fmtTs } from "../../helpers/formato.js";
-import { addActaI131Extraccion, actasDesdeFecha } from "../../services/firestore/actas.js";
+import { fmtF, fmtTs, hoy, fmtFechaISO } from "../../helpers/formato.js";
+import { addActaI131Extraccion, actasDesdeFecha, usarCapsula } from "../../services/firestore/actas.js";
 import { diasTranscurridos, actividadRestante, volumenExtraidoDe, calcularDesglosePorVial, fechaMenosMargenDias } from "../../helpers/decaimientoI131.js";
 import { DesgloseCalculo, AvisoGuiaNoOficial } from "./DesgloseCalculo.jsx";
 import { CurvaDecaimiento } from "./CurvaDecaimiento.jsx";
 import { CATEGORIA_VIAL_LABEL, categoriaVial, esVialLegado, TIPO_LABEL_I131 } from "../../constants/tipoI131.js";
 import { mCiATextoMicroCi, microCiAMCi, pareceErrorDeUnidad } from "../../helpers/unidadesI131.js";
-import { estadoCapsula } from "../../helpers/capsulaI131.js";
+import { estadoCapsula, calcularCapsulaOficial, validarRangoFechaAdministracionCapsula } from "../../helpers/capsulaI131.js";
 
 const LINEA_VACIA = () => ({ vialId: "", ml: "" });
 
@@ -66,6 +66,17 @@ export function VialDetalle({ vial, estaDecaido, anulacionVial, todosLosViales, 
   // useMemo de abajo de más, sin ningún cambio real de datos).
   const [extraccionesPropias, setExtraccionesPropias] = useState([]);
   const [cargandoHistorialDecaido, setCargandoHistorialDecaido] = useState(false);
+  // "Usar cápsula" (Etapa 3b-2b) -- hooks declarados ACÁ (nunca en la rama
+  // de cápsula más abajo, por la regla de React de no condicionar hooks),
+  // aunque sólo se usen en esa rama. fechaAdminCapsula arranca en "ahora"
+  // (hoy(), "YYYY-MM-DD" -- D16 default); unidadMedidaCapsula arranca en
+  // µCi, mismo criterio que unidadActividadMedida de arriba.
+  const [mostrarUsarCapsula, setMostrarUsarCapsula] = useState(false);
+  const [fechaAdminCapsula, setFechaAdminCapsula] = useState(() => hoy());
+  const [actividadMedidaCapsula, setActividadMedidaCapsula] = useState("");
+  const [unidadMedidaCapsula, setUnidadMedidaCapsula] = useState("uci");
+  const [motivoFechaRetroactivaCapsula, setMotivoFechaRetroactivaCapsula] = useState("");
+  const [guardandoUsoCapsula, setGuardandoUsoCapsula] = useState(false);
 
   useEffect(() => {
     if (!estaDecaido) { setExtraccionesPropias([]); setCargandoHistorialDecaido(false); return; }
@@ -273,6 +284,57 @@ export function VialDetalle({ vial, estaDecaido, anulacionVial, todosLosViales, 
   // anulación).
   if (vial.forma === "capsula") {
     const estado = estadoCapsula(vial.id, extracciones, anulaciones);
+    // Uso activo (punto C, Etapa 3b-2b) -- MISMA fuente que estadoCapsula
+    // de arriba (extracciones, la prop -- nunca extraccionesDelVial/
+    // propias): D8 dice que una cápsula nunca "decae" (no hay estado
+    // vencida), así que estaDecaido siempre es false para una cápsula y la
+    // ventana compartida del padre ya alcanza, sin pedir historial propio.
+    const usoActivo = extracciones.find((e) => e.usoCapsulaDe === vial.id && !anulaciones.has(e.id));
+    // Vista previa en vivo del form "Usar cápsula" -- D11 (relativo a la
+    // ETIQUETA) y D16 (relativo a HOY) son chequeos INDEPENDIENTES; D11 se
+    // muestra primero porque es un error de carga sobre el propio dato de
+    // la etiqueta (mismo orden que el servicio, ver actas.js#usarCapsula).
+    const fechaEtiquetaCapsula = fmtFechaISO(vial.fechaCalibracion);
+    const oficialCapsula = fechaAdminCapsula
+      ? calcularCapsulaOficial({ actividadEtiqueta: vial.actividadCalibrada, fechaEtiqueta: fechaEtiquetaCapsula, fechaAdministracion: fechaAdminCapsula })
+      : null;
+    const rangoCapsula = fechaAdminCapsula && !oficialCapsula?.bloqueado
+      ? validarRangoFechaAdministracionCapsula({ fechaAdministracion: fechaAdminCapsula, hoy: hoy(), esAdmin, motivo: motivoFechaRetroactivaCapsula })
+      : { ok: true };
+    // Independiente de rangoCapsula.ok/razon a propósito -- esos dependen
+    // de si YA hay un motivo válido tipeado, pero el campo de motivo tiene
+    // que seguir visible mientras se tipea (si dependiera de rangoCapsula,
+    // el input desaparecería apenas el primer caracter lo volviera válido).
+    const esFechaPasadaCapsula = !!fechaAdminCapsula && fechaAdminCapsula < hoy();
+    const actividadMedidaCapsulaNum = parseFloat(actividadMedidaCapsula) || 0;
+    const actividadMedidaCapsulaEnMCi = unidadMedidaCapsula === "uci" ? microCiAMCi(actividadMedidaCapsulaNum) : actividadMedidaCapsulaNum;
+    const maxFechaCapsula = fmtFechaISO(new Date(Date.now() + 3 * 86400000));
+
+    function limpiarFormCapsula() {
+      setFechaAdminCapsula(hoy()); setActividadMedidaCapsula(""); setUnidadMedidaCapsula("uci"); setMotivoFechaRetroactivaCapsula("");
+    }
+
+    async function guardarUsoCapsula() {
+      if (!fechaAdminCapsula || !actividadMedidaCapsula) return;
+      if (oficialCapsula?.bloqueado || !rangoCapsula.ok) return;
+      setGuardandoUsoCapsula(true);
+      try {
+        await usarCapsula(vial.id, {
+          fechaAdministracion: fechaAdminCapsula,
+          actividadMedida: actividadMedidaCapsulaNum, unidadActividadMedida: unidadMedidaCapsula,
+          sedeId: vial.sedeId, usuarioEmail: usuario.email,
+          esAdmin, motivo: motivoFechaRetroactivaCapsula,
+        });
+        onToast("Uso de cápsula registrado");
+        limpiarFormCapsula();
+        setMostrarUsarCapsula(false);
+      } catch (e) {
+        onToast(e.message || "No se pudo registrar el uso de la cápsula", "error");
+      } finally {
+        setGuardandoUsoCapsula(false);
+      }
+    }
+
     return (
       <div className="flex flex-col gap-4">
         <div className="flex items-center gap-2">
@@ -302,9 +364,129 @@ export function VialDetalle({ vial, estaDecaido, anulacionVial, todosLosViales, 
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
             <div><div className="text-gray-400">Calibración</div><div className="font-semibold text-gray-700">{fmtTs(vial.fechaCalibracion)}</div></div>
             <div><div className="text-gray-400">Actividad calibrada</div><div className="font-semibold text-gray-700">{vial.actividadCalibrada} mCi</div></div>
-            <div><div className="text-gray-400">Proveedor</div><div className="font-semibold text-gray-700">{vial.proveedor || "—"}</div></div>
+            {/* .toUpperCase() en LECTURA (29/11, Pablo) -- el guardado ya
+                normaliza a mayúsculas (TabStockViales.jsx#guardarStockMadre),
+                pero un registro viejo (antes de este cambio) puede seguir
+                teniendo el dato en minúscula/mixto -- nunca se reescribe,
+                sólo se muestra uniforme. */}
+            <div><div className="text-gray-400">Proveedor</div><div className="font-semibold text-gray-700">{vial.proveedor ? vial.proveedor.toUpperCase() : "—"}</div></div>
           </div>
         </div>
+
+        {/* "Usar cápsula"/uso registrado (Etapa 3b-2b) -- detrás de flagOn,
+            a diferencia de la tarjeta de arriba (guarda de correctness,
+            siempre visible): esto es FEATURE nueva, con la bandera apagada
+            la pantalla queda idéntica a como estaba antes de esta etapa. */}
+        {flagOn && (
+          <>
+            {usoActivo ? (
+              <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-5">
+                <div className="flex items-center justify-between mb-3">
+                  <span className="text-xs font-bold text-gray-500 uppercase tracking-wide">Uso registrado</span>
+                  {esAdmin && !anulaciones.has(usoActivo.id) && (
+                    <button onClick={() => onAnular(usoActivo)} className="text-xs text-orange-500 hover:text-orange-700 font-semibold px-2 py-1 rounded-lg hover:bg-orange-50 transition min-h-11 md:min-h-0">
+                      Anular
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                  <div><div className="text-gray-400">Fecha de administración</div><div className="font-semibold text-gray-700">{fmtF(usoActivo.fechaAdministracionCapsula)}</div></div>
+                  <div><div className="text-gray-400">Valor oficial</div><div className="font-bold text-blue-700">{mCiATextoMicroCi(usoActivo.actividadCalculada)}</div></div>
+                  <div><div className="text-gray-400">Medido (activímetro)</div><div className="font-semibold text-gray-700">{mCiATextoMicroCi(usoActivo.actividadMedida)}</div></div>
+                  <div><div className="text-gray-400">Días de diferencia</div><div className="font-semibold text-gray-700">{usoActivo.diasDiferencia}</div></div>
+                </div>
+                {usoActivo.motivoFechaRetroactiva && (
+                  <div className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-1.5 mt-3 w-fit">Fecha retroactiva: {usoActivo.motivoFechaRetroactiva}</div>
+                )}
+              </div>
+            ) : (
+              !anulacionVial && (
+                <div className="flex justify-end">
+                  <Btn onClick={() => setMostrarUsarCapsula(true)} disabled={mostrarUsarCapsula}>Usar cápsula</Btn>
+                </div>
+              )
+            )}
+
+            {mostrarUsarCapsula && !usoActivo && !anulacionVial && (
+              <div className="bg-white border border-blue-100 rounded-2xl p-5 shadow-sm flex flex-col gap-4">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-bold text-gray-800">Usar cápsula</h3>
+                  <button onClick={() => { setMostrarUsarCapsula(false); limpiarFormCapsula(); }} className="text-gray-400 hover:text-gray-600 rounded-lg hover:bg-gray-100 transition min-w-11 min-h-11 md:min-w-0 md:min-h-0 flex items-center justify-center">
+                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <Input
+                    label="Fecha de administración" type="date" value={fechaAdminCapsula}
+                    min={fechaEtiquetaCapsula || undefined} max={maxFechaCapsula}
+                    onChange={(e) => setFechaAdminCapsula(e.target.value)}
+                  />
+                </div>
+
+                {oficialCapsula?.bloqueado && (
+                  <div className="text-sm text-red-600 font-semibold bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+                    La fecha de administración no puede ser anterior a la fecha de la etiqueta de la cápsula.
+                  </div>
+                )}
+
+                {!oficialCapsula?.bloqueado && oficialCapsula && (
+                  <div className="bg-blue-50 border border-blue-100 rounded-xl px-4 py-3 flex flex-col gap-1">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-semibold text-blue-700">Valor oficial (vista previa)</span>
+                      <span className="font-bold text-blue-700 text-lg">{mCiATextoMicroCi(oficialCapsula.actividadOficial)}</span>
+                    </div>
+                    <span className="text-xs text-gray-500">{oficialCapsula.diasDiferencia} día{oficialCapsula.diasDiferencia !== 1 ? "s" : ""} de diferencia con la etiqueta.</span>
+                    {oficialCapsula.corregida && (
+                      <span className="text-xs text-amber-700">La ambigüedad de ±1 día entero (sin hora) en estas fechas implica un error de hasta ~8,3% relativo.</span>
+                    )}
+                  </div>
+                )}
+
+                {!oficialCapsula?.bloqueado && esFechaPasadaCapsula && esAdmin && (
+                  <Input label="Motivo de la fecha retroactiva (obligatorio)" value={motivoFechaRetroactivaCapsula} onChange={(e) => setMotivoFechaRetroactivaCapsula(e.target.value)} placeholder="Ej: carga demorada, paciente real de ayer" />
+                )}
+
+                {!oficialCapsula?.bloqueado && !rangoCapsula.ok && (
+                  <div className="text-sm text-red-600 font-semibold bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+                    {rangoCapsula.mensaje}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="flex flex-col gap-1">
+                    <div className="grid grid-cols-[1fr_auto] gap-2 items-end">
+                      <Input label="Valor medido (activímetro)" type="number" min={0} step={0.01} value={actividadMedidaCapsula} onChange={(e) => setActividadMedidaCapsula(e.target.value)} placeholder="Confirmá con el activímetro" />
+                      <Sel value={unidadMedidaCapsula} onChange={(e) => setUnidadMedidaCapsula(e.target.value)}>
+                        <option value="uci">µCi</option>
+                        <option value="mci">mCi</option>
+                      </Sel>
+                    </div>
+                    {unidadMedidaCapsula === "uci" && actividadMedidaCapsula && (
+                      <span className="text-xs text-gray-400">= {actividadMedidaCapsulaEnMCi} mCi</span>
+                    )}
+                  </div>
+                </div>
+
+                {!oficialCapsula?.bloqueado && oficialCapsula && actividadMedidaCapsula && Math.abs(actividadMedidaCapsulaEnMCi - oficialCapsula.actividadOficial) > oficialCapsula.actividadOficial * 0.15 && (
+                  <div className="text-sm text-amber-700 font-semibold bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                    La actividad medida difiere del valor oficial en más de un 15% ({mCiATextoMicroCi(actividadMedidaCapsulaEnMCi)} medido vs. {mCiATextoMicroCi(oficialCapsula.actividadOficial)} oficial). Se guarda igual, sin ocultar la diferencia.
+                    {pareceErrorDeUnidad(actividadMedidaCapsulaEnMCi, oficialCapsula.actividadOficial) && (
+                      <div className="mt-1">Parece un error de unidad: revisá si el valor está en µCi o mCi.</div>
+                    )}
+                  </div>
+                )}
+
+                <div className="flex gap-2 justify-end">
+                  <Btn variant="outline" onClick={() => { setMostrarUsarCapsula(false); limpiarFormCapsula(); }} disabled={guardandoUsoCapsula}>Cancelar</Btn>
+                  <Btn onClick={guardarUsoCapsula} disabled={guardandoUsoCapsula || !fechaAdminCapsula || !actividadMedidaCapsula || oficialCapsula?.bloqueado || !rangoCapsula.ok}>
+                    {guardandoUsoCapsula ? "Guardando..." : "Guardar uso"}
+                  </Btn>
+                </div>
+              </div>
+            )}
+          </>
+        )}
       </div>
     );
   }

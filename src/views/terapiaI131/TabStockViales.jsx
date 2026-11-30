@@ -28,6 +28,21 @@ import { estadoCapsula } from "../../helpers/capsulaI131.js";
 // mL) -- toda la actividad pasa a la dilución, nada se pierde.
 const VACIO_VIAL = { lote: "", categoria: "terapeutico", fechaCalibracion: "", actividadCalibrada: "", volumenAlicuota: "", volumenDiluyente: "", fechaVencimiento: "", obs: "" };
 
+// Orden del listado (29/11, Pablo) -- lo más nuevo arriba, por fecha/hora
+// de CARGA (v.fecha, el serverTimestamp real de cuándo se cargó el acta),
+// NUNCA por fecha de calibración (v.fechaCalibracion, un dato tipeado a
+// mano que puede no coincidir con el orden real de carga -- ej.: cargar
+// hoy un vial calibrado hace 3 días DESPUÉS de uno calibrado ayer; antes
+// de este cambio, el de ayer quedaba arriba por tener menos días
+// transcurridos, aunque el de hace 3 días se cargó más tarde). Mismo
+// patrón tsMillis ya repetido en otros archivos de este repo (TabPacientes.
+// jsx, HistorialPacienteI131.jsx, etc.) -- no hay un helper compartido.
+function tsMillis(fecha) {
+  if (!fecha) return 0;
+  const d = typeof fecha?.toDate === "function" ? fecha.toDate() : new Date(fecha);
+  return Number.isNaN(d.getTime()) ? 0 : d.getTime();
+}
+
 // Stock madre/hijo I-131 (28/11, Etapa 3b-1) -- form NUEVO, detrás de
 // vialMadreHijoHabilitada(). Un stock madre es LO QUE LLEGA: sin
 // alícuota/diluyente (eso es la dilución del stock HIJO, Etapa 3b-2) y
@@ -388,7 +403,7 @@ export function TabStockViales({ catalogo, usuario, esAdmin, onToast }) {
 
   function porCategoriaYOrden(lista, categoria) {
     return lista.filter((v) => !categoria || categoriaVial(v) === categoria)
-      .sort((a, b) => diasTranscurridos(a.fechaCalibracion) - diasTranscurridos(b.fechaCalibracion));
+      .sort((a, b) => tsMillis(b.fecha) - tsMillis(a.fecha));
   }
   const vigentesFiltrados = useMemo(() => porCategoriaYOrden(vigentes, filtroCategoria), [vigentes, filtroCategoria]);
   const decaidosFiltrados = useMemo(() => porCategoriaYOrden(decaidos, filtroCategoria), [decaidos, filtroCategoria]);
@@ -474,7 +489,12 @@ export function TabStockViales({ catalogo, usuario, esAdmin, onToast }) {
     try {
       const datosBase = {
         sedeId: usuario.sede, sedeNombre: catalogo.sedes[usuario.sede]?.nombre, usuarioEmail: usuario.email,
-        lote: formMadre.lote.trim(), proveedor: formMadre.proveedor.trim(),
+        // Proveedor en MAYÚSCULAS (29/11, pedido de Pablo) -- normalizado
+        // al GUARDAR, nunca reescrito en los registros ya existentes (son
+        // inmutables); lo viejo en minúscula/mixto se sigue viendo igual
+        // en el doc, pero VialDetalle.jsx lo muestra en mayúsculas en
+        // pantalla con .toUpperCase() al leer, sin tocar el dato guardado.
+        lote: formMadre.lote.trim(), proveedor: formMadre.proveedor.trim().toUpperCase(),
         fechaCalibracion: new Date(formMadre.fechaCalibracion),
         actividadCalibrada: parseFloat(formMadre.actividadCalibrada) || 0,
       };

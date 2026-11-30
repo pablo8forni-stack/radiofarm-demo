@@ -44,8 +44,18 @@ vi.mock("../../components/scanner/QRScanner.jsx", () => ({
 // depender de esos APIs en jsdom.
 vi.mock("../../helpers/descargarArchivo.js", () => ({ descargarArchivo: vi.fn() }));
 
+// Stock madre/hijo (29/11, Etapa 3b-2b) -- bandera mockeada, mismo patrón
+// que TabStockViales.test.jsx/VialDetalle.test.jsx: false por defecto, así
+// todos los tests viejos de este archivo (que no la mencionan) siguen
+// viendo el rótulo/comportamiento de siempre sin tocarlos.
+let FLAG_MADRE_HIJO = false;
+vi.mock("../../helpers/flags.js", () => ({
+  vialMadreHijoHabilitada: () => FLAG_MADRE_HIJO,
+}));
+
 afterEach(cleanup);
 afterEach(() => setMockQRRaw("x"));
+afterEach(() => { FLAG_MADRE_HIJO = false; });
 
 function crearDiferida() {
   let resolver;
@@ -559,6 +569,96 @@ describe("TabPacientes -- 'Extracción relacionada' también oculta las decaída
     await abrirPickerExtraccion(user);
 
     expect(screen.getByText(/I131-VIAL-VIEJO/)).toBeTruthy();
+  });
+});
+
+// D13 (29/11, Etapa 3b-2b): sugerir actividadAdministrada = valor OFICIAL
+// de un uso de cápsula (actividadCalculada) SOLO al elegir la extracción
+// (nunca reactivo) y SOLO si el campo está vacío (nunca pisa lo ya
+// tipeado). El picker excluye preparaciones de stock hijo (hijoId) pero
+// NO usos de cápsula (usoCapsulaDe) -- ver extraccionesDisponibles.
+describe("TabPacientes -- D13: sugerencia de actividad administrada desde un uso de cápsula (Etapa 3b-2b)", () => {
+  async function abrirPickerI131(user) {
+    render(<TabPacientes catalogo={catalogo} usuario={usuarioConAccesoI131} esAdmin={false} onToast={vi.fn()} nav={null} />);
+    await user.click(await screen.findByText("+ Manual"));
+    await user.click(screen.getByText("¿Es un caso distinto a Tc-99m?"));
+    await user.selectOptions(labelInput("Isótopo"), "i131");
+    await user.selectOptions(labelInput("Tipo de registro"), "dosis_barrido");
+  }
+
+  beforeEach(() => {
+    actasI131PorTipo.i131_vial = [];
+    actasI131PorTipo.i131_extraccion = [
+      { id: "uso-cap1", tipo: "i131_extraccion", fecha: new Date(), actividadMedida: 90, actividadCalculada: 91.72, usoCapsulaDe: "capsula-1", viales: [{ vialId: "capsula-1" }] },
+      { id: "ex-normal1", tipo: "i131_extraccion", fecha: new Date(), actividadMedida: 50, actividadCalculada: 50, viales: [{ vialId: "v-normal" }] },
+      { id: "prep-hijo1", tipo: "i131_extraccion", fecha: new Date(), actividadMedida: 48, actividadCalculada: 50, hijoId: "hijo-1", viales: [{ vialId: "madre-1" }] },
+    ];
+  });
+  afterEach(() => { actasI131PorTipo = {}; actasI131Callbacks = {}; anulacionesParaTest = []; });
+
+  test("el picker excluye preparaciones (hijoId) pero SÍ ofrece un uso de cápsula", async () => {
+    const user = userEvent.setup();
+    await abrirPickerI131(user);
+    const valores = Array.from(labelInput("Extracción relacionada").querySelectorAll("option")).map((o) => o.value);
+    expect(valores).toContain("uso-cap1");
+    expect(valores).toContain("ex-normal1");
+    expect(valores).not.toContain("prep-hijo1");
+  });
+
+  test("al elegir un uso de cápsula con el campo vacío -- sugiere el valor oficial (actividadCalculada)", async () => {
+    const user = userEvent.setup();
+    await abrirPickerI131(user);
+    await user.selectOptions(labelInput("Extracción relacionada"), "uso-cap1");
+    expect(labelInput("Actividad administrada (mCi)").value).toBe("91.72");
+  });
+
+  test("al elegir un uso de cápsula con el campo YA tipeado -- NO lo pisa", async () => {
+    const user = userEvent.setup();
+    await abrirPickerI131(user);
+    await user.type(labelInput("Actividad administrada (mCi)"), "5");
+    await user.selectOptions(labelInput("Extracción relacionada"), "uso-cap1");
+    expect(labelInput("Actividad administrada (mCi)").value).toBe("5");
+  });
+
+  test("al elegir una extracción NORMAL (sin usoCapsulaDe) -- no sugiere nada", async () => {
+    const user = userEvent.setup();
+    await abrirPickerI131(user);
+    await user.selectOptions(labelInput("Extracción relacionada"), "ex-normal1");
+    expect(labelInput("Actividad administrada (mCi)").value).toBe("");
+  });
+
+  test("aviso NO bloqueante si el valor final difiere del oficial en más de un 15%", async () => {
+    const user = userEvent.setup();
+    await abrirPickerI131(user);
+    await user.selectOptions(labelInput("Extracción relacionada"), "uso-cap1");
+    const input = labelInput("Actividad administrada (mCi)");
+    await user.clear(input);
+    await user.type(input, "50"); // bien lejos de 91.72 (oficial)
+    expect(await screen.findByText(/difiere del valor oficial de la cápsula en más de un 15%/)).toBeTruthy();
+  });
+});
+
+describe("TabPacientes -- rótulo de 'cápsula sellada' según la bandera madre/hijo (Etapa 3b-2b)", () => {
+  async function abrirPickerI131(user) {
+    render(<TabPacientes catalogo={catalogo} usuario={usuarioConAccesoI131} esAdmin={false} onToast={vi.fn()} nav={null} />);
+    await user.click(await screen.findByText("+ Manual"));
+    await user.click(screen.getByText("¿Es un caso distinto a Tc-99m?"));
+    await user.selectOptions(labelInput("Isótopo"), "i131");
+    await user.selectOptions(labelInput("Tipo de registro"), "dosis_barrido");
+  }
+
+  test("bandera APAGADA -- rótulo de siempre", async () => {
+    const user = userEvent.setup();
+    await abrirPickerI131(user);
+    expect(screen.getByText("Es una cápsula sellada (sin extracción de vial)")).toBeTruthy();
+  });
+
+  test("bandera PRENDIDA -- rótulo nuevo", async () => {
+    FLAG_MADRE_HIJO = true;
+    const user = userEvent.setup();
+    await abrirPickerI131(user);
+    expect(screen.getByText("Cápsula sin stock cargado (lote anterior al sistema)")).toBeTruthy();
+    expect(screen.queryByText("Es una cápsula sellada (sin extracción de vial)")).toBeNull();
   });
 });
 

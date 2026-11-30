@@ -35,6 +35,8 @@ import { useLotesDisponibles } from "../../hooks/useLotesDisponibles.js";
 import { useActasDesdeFecha } from "../../hooks/useActasDesdeFecha.js";
 import { useAhoraAlVolverVisible } from "../../hooks/useAhoraAlVolverVisible.js";
 import { aFecha, estaDecaidaExtraccion, fechaMenosMargenDias } from "../../helpers/decaimientoI131.js";
+import { mCiATextoMicroCi, pareceErrorDeUnidad } from "../../helpers/unidadesI131.js";
+import { vialMadreHijoHabilitada } from "../../helpers/flags.js";
 
 const TIMEOUT_BUSQUEDA_MS = 20000;
 const MSJ_TIMEOUT_BUSQUEDA = "La consulta tardó demasiado, puede haber un problema de conexión -- intentá cerrar las otras pestañas de RadioFarm que tengas abiertas y reintentá.";
@@ -129,6 +131,12 @@ const DEBUG_QR = typeof window !== "undefined" && new URLSearchParams(window.loc
 const SIN_CANDIDATOS = [];
 
 export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
+  // Stock madre/hijo I-131 (29/11, Etapa 3b-2b) -- D13/rótulo del checkbox
+  // "cápsula sellada". Llamada directa (no prop): esta pantalla no vive
+  // debajo de VistaTerapiaI131.jsx, que es quien hoy resuelve flagOn para
+  // sus propias pestañas -- mismo criterio que vialMadreHijoI131.js (los
+  // constructores de payload también la llaman directo, sin prop).
+  const flagOn = vialMadreHijoHabilitada();
   const [pacientesTodas, setPacientesTodas] = useState([]);
   const [ablativaI131, setAblativaI131] = useState([]);
   const [barridosI131, setBarridosI131] = useState([]);
@@ -977,9 +985,15 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
     const todas = [...ablativaParaVinculacion, ...dosisParaVinculacion, ...dosisBarridoParaVinculacion];
     return new Set(todas.filter((a) => a.extraccionId && !anulaciones.has(a.id)).map((a) => a.extraccionId));
   }, [ablativaParaVinculacion, dosisParaVinculacion, dosisBarridoParaVinculacion, anulaciones]);
+  // !e.hijoId (29/11, Etapa 3b-2b, punto D) -- excluye SÓLO preparaciones
+  // de stock hijo (i131_extraccion con hijoId, ver prepararHijo/actas.js):
+  // esas describen una dilución interna de stock, nunca algo que se le
+  // haya extraído a un paciente. Un USO de cápsula (usoCapsulaDe) es,
+  // igual que cualquier extracción normal, algo real que salió para un
+  // paciente -- a propósito SIGUE disponible acá, nunca excluido.
   const extraccionesDisponibles = useMemo(() => {
     return extraccionesI131
-      .filter((e) => !anulaciones.has(e.id) && !extraccionesYaVinculadasIds.has(e.id) && !estaDecaidaExtraccion(e, ahoraVinculaciones))
+      .filter((e) => !e.hijoId && !anulaciones.has(e.id) && !extraccionesYaVinculadasIds.has(e.id) && !estaDecaidaExtraccion(e, ahoraVinculaciones))
       .sort((a, b) => tsMillis(b.fecha) - tsMillis(a.fecha));
   }, [extraccionesI131, anulaciones, extraccionesYaVinculadasIds, ahoraVinculaciones]);
   function etiquetaExtraccion(e) {
@@ -2054,19 +2068,53 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
                 <Sel
                   label="Extracción relacionada" value={extraccionVinculada}
                   disabled={sinExtraccionVial}
-                  onChange={(e) => { setExtraccionVinculada(e.target.value); if (e.target.value) setSinExtraccionVial(false); }}
+                  onChange={(e) => {
+                    const id = e.target.value;
+                    setExtraccionVinculada(id);
+                    if (id) setSinExtraccionVial(false);
+                    // D13 (29/11, Etapa 3b-2b): sugerir el valor OFICIAL de
+                    // un uso de cápsula (actividadCalculada) -- SOLO en
+                    // este momento (elegir la extracción), nunca en un
+                    // efecto reactivo, y SOLO si el campo sigue vacío
+                    // (nunca pisa lo que la técnica ya tipeó). Las
+                    // preparaciones de stock hijo (e.hijoId) ya quedaron
+                    // afuera de extraccionesDisponibles más arriba.
+                    if (id && !actividadAdministrada) {
+                      const elegida = extraccionesDisponibles.find((ex) => ex.id === id);
+                      if (elegida?.usoCapsulaDe != null) setActividadAdministrada(String(elegida.actividadCalculada));
+                    }
+                  }}
                 >
                   <option value="">Seleccionar...</option>
                   {extraccionesDisponibles.map((e) => (
                     <option key={e.id} value={e.id}>{etiquetaExtraccion(e)}</option>
                   ))}
                 </Sel>
+                {/* Aviso no bloqueante (punto D) -- sólo tiene sentido
+                    comparando contra el valor OFICIAL de un uso de
+                    cápsula; una extracción normal no tiene ese concepto
+                    (su "calculado" ya se comparó en su propia pantalla,
+                    VialDetalle.jsx, al momento de cargarla). */}
+                {(() => {
+                  const elegida = extraccionesDisponibles.find((ex) => ex.id === extraccionVinculada);
+                  if (!elegida || elegida.usoCapsulaDe == null || !actividadAdministrada) return null;
+                  const administradaNum = parseFloat(actividadAdministrada) || 0;
+                  if (Math.abs(administradaNum - elegida.actividadCalculada) <= elegida.actividadCalculada * 0.15) return null;
+                  return (
+                    <div className="text-sm text-amber-700 font-semibold bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                      La actividad administrada difiere del valor oficial de la cápsula en más de un 15% ({mCiATextoMicroCi(administradaNum)} administrado vs. {mCiATextoMicroCi(elegida.actividadCalculada)} oficial). Se guarda igual, sin ocultar la diferencia.
+                      {pareceErrorDeUnidad(administradaNum, elegida.actividadCalculada) && (
+                        <div className="mt-1">Parece un error de unidad: revisá si el valor está en µCi o mCi.</div>
+                      )}
+                    </div>
+                  );
+                })()}
                 <CasilleroExcepcion
                   className="mt-1 pt-3 border-t border-gray-200"
                   inputClassName="w-4 h-4 accent-blue-600 mt-0.5"
                   textClassName="text-base text-gray-700"
                   checked={sinExtraccionVial} onChange={toggleSinExtraccionVial}
-                  etiqueta="Es una cápsula sellada (sin extracción de vial)"
+                  etiqueta={flagOn ? "Cápsula sin stock cargado (lote anterior al sistema)" : "Es una cápsula sellada (sin extracción de vial)"}
                   mensajeActivo="Se guardará como cápsula sellada, sin extracción de vial."
                 />
               </div>

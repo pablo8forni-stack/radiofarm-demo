@@ -3,7 +3,7 @@
 // confía en la ventana de "vigentes" del padre, que a propósito puede no
 // cubrirlo. Este archivo prueba justo esa separación.
 import { describe, test, expect, vi, afterEach } from "vitest";
-import { render, screen, cleanup, waitFor } from "@testing-library/react";
+import { render, screen, cleanup, waitFor, fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { VialDetalle } from "./VialDetalle.jsx";
 
@@ -18,6 +18,7 @@ function labelInput(label) {
 vi.mock("../../services/firestore/actas.js", () => ({
   addActaI131Extraccion: vi.fn(async () => {}),
   actasDesdeFecha: vi.fn(async () => []),
+  usarCapsula: vi.fn(async () => ({ id: "uso-nuevo-id", intentoNro: "1" })),
 }));
 
 const catalogo = { sedes: { central: { nombre: "FUESMEN Central", short: "Central" } } };
@@ -346,11 +347,25 @@ describe("VialDetalle -- cápsula: SÓLO identificación + estado binario (Etapa
     expect(await screen.findByText("Disponible")).toBeTruthy();
   });
 
-  test("muestra lote, proveedor, actividad calibrada y fecha de calibración", async () => {
+  test("muestra lote, proveedor (en MAYÚSCULAS), actividad calibrada y fecha de calibración", async () => {
     render(<VialDetalle {...propsBase({ vial: capsula({ fechaCalibracion: new Date("2026-11-09T12:00:00") }) })} />);
     expect(await screen.findByText("I131-CAPSULA-1")).toBeTruthy();
-    expect(screen.getByText("Lab")).toBeTruthy();
+    expect(screen.getByText("LAB")).toBeTruthy(); // 29/11 -- proveedor siempre en pantalla en mayúsculas
     expect(screen.getByText("100 mCi")).toBeTruthy();
+  });
+
+  // 29/11 (Pablo): el guardado ya normaliza a mayúsculas (TabStockViales.
+  // jsx), pero un registro VIEJO puede seguir teniendo el dato guardado en
+  // minúscula/mixto -- nunca se reescribe (inmutable), sólo se muestra
+  // uniforme. Este test prueba justo ese caso: el dato en el objeto sigue
+  // mixto, la pantalla lo normaliza sólo al mostrarlo.
+  test("proveedor guardado en minúscula/mixto (registro viejo) -- se muestra en MAYÚSCULAS, sin tocar el dato", async () => {
+    const capsulaVieja = capsula({ proveedor: "Lab Nuclear sa" });
+    render(<VialDetalle {...propsBase({ vial: capsulaVieja })} />);
+    await screen.findByText("I131-CAPSULA-1");
+    expect(screen.getByText("LAB NUCLEAR SA")).toBeTruthy();
+    expect(screen.queryByText("Lab Nuclear sa")).toBeNull();
+    expect(capsulaVieja.proveedor).toBe("Lab Nuclear sa"); // el objeto fuente no se mutó
   });
 
   test("botón 'Anular' se comporta IGUAL que en un vial de hoy (esAdmin && sin anulación propia, sin bloqueo nuevo)", async () => {
@@ -398,6 +413,203 @@ describe("VialDetalle -- cápsula: SÓLO identificación + estado binario (Etapa
     const selectVial2 = screen.getAllByRole("combobox").find((s) => s.closest("div")?.textContent?.includes("Vial 2"));
     expect(selectVial2.innerHTML).not.toContain("I131-CAPSULA-2");
     expect(selectVial2.innerHTML).toContain("I131-NORMAL-2");
+  });
+});
+
+// "Usar cápsula" (Etapa 3b-2b) -- D11 (relativo a la ETIQUETA, ya probado a
+// fondo como función pura en capsulaI131.test.js) y D16 (relativo a HOY,
+// ídem) acá sólo se prueba que la PANTALLA los usa bien: qué se bloquea, qué
+// mensaje se ve, qué se manda al servicio. isoHoy(offset) -- mismo criterio
+// que AHORA en TabStockViales.test.jsx (hora real al cargar el archivo, para
+// no depender de una fecha fija que un día se vuelve "vieja" de verdad).
+function isoHoy(offsetDias = 0) {
+  const d = new Date(Date.now() + offsetDias * 24 * 60 * 60 * 1000);
+  const y = d.getFullYear(), m = String(d.getMonth() + 1).padStart(2, "0"), day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+describe("VialDetalle -- 'Usar cápsula' (Etapa 3b-2b)", () => {
+  // Etiqueta 10 días en el real-pasado -- lejos de cualquier borde de D16
+  // (±3 días de HOY), así que estos tests ejercitan D16 sin pisar D11.
+  function capsulaUsable(overrides = {}) {
+    return vial({ id: "c1", lote: "I131-CAPSULA-1", forma: "capsula", actividadCalibrada: 100, proveedor: "Lab", volumenInicial: undefined, fechaCalibracion: new Date(Date.now() - 10 * 24 * 60 * 60 * 1000), ...overrides });
+  }
+  async function abrirFormUsarCapsula(user) {
+    await user.click(await screen.findByText("Usar cápsula"));
+  }
+
+  test("con la bandera APAGADA -- el botón 'Usar cápsula' no existe (idéntico a antes de esta etapa)", async () => {
+    render(<VialDetalle {...propsBase({ vial: capsulaUsable(), flagOn: false })} />);
+    await screen.findByText("I131-CAPSULA-1");
+    expect(screen.queryByText("Usar cápsula")).toBeNull();
+  });
+
+  test("con la bandera prendida, disponible -- el botón existe y abre el form con fecha por defecto HOY", async () => {
+    const user = userEvent.setup();
+    render(<VialDetalle {...propsBase({ vial: capsulaUsable(), flagOn: true })} />);
+    await abrirFormUsarCapsula(user);
+    expect(labelInput("Fecha de administración").value).toBe(isoHoy(0));
+  });
+
+  test("D11: fecha ANTERIOR a la etiqueta -- bloqueada, con mensaje, sin importar D16", async () => {
+    const user = userEvent.setup();
+    // Etiqueta HOY -- administración 1 día antes es simultáneamente un
+    // error de D11 (anterior a la etiqueta); el mensaje tiene que ser el
+    // de D11, no el de D16 (mismo orden que el servicio).
+    render(<VialDetalle {...propsBase({ vial: capsulaUsable({ fechaCalibracion: new Date() }), flagOn: true })} />);
+    await abrirFormUsarCapsula(user);
+    fireEvent.change(labelInput("Fecha de administración"), { target: { value: isoHoy(-1) } });
+    expect(await screen.findByText(/no puede ser anterior a la fecha de la etiqueta/)).toBeTruthy();
+    expect(screen.getByText("Guardar uso").disabled).toBe(true);
+  });
+
+  test("vista previa: 1 día después de la etiqueta -- días de diferencia, oficial redondeado y aviso de ambigüedad ±8,3%", async () => {
+    const user = userEvent.setup();
+    render(<VialDetalle {...propsBase({ vial: capsulaUsable({ fechaCalibracion: new Date(Date.now() - 10 * 24 * 60 * 60 * 1000) }), flagOn: true })} />);
+    await abrirFormUsarCapsula(user);
+    fireEvent.change(labelInput("Fecha de administración"), { target: { value: isoHoy(-9) } }); // 1 día después de la etiqueta (hoy-10), 9 días antes de hoy
+    expect(await screen.findByText("1 día de diferencia con la etiqueta.")).toBeTruthy();
+    expect(screen.getByText("91720.0 µCi")).toBeTruthy(); // actividadTeorica(100, 1) = 91.72 mCi -> mCiATextoMicroCi
+    expect(screen.getByText(/ambigüedad de ±1 día entero/)).toBeTruthy();
+  });
+
+  test("D16: hoy + 4 días -- bloqueada, incluso para admin", async () => {
+    const user = userEvent.setup();
+    render(<VialDetalle {...propsBase({ vial: capsulaUsable(), flagOn: true, esAdmin: true })} />);
+    await abrirFormUsarCapsula(user);
+    fireEvent.change(labelInput("Fecha de administración"), { target: { value: isoHoy(4) } });
+    expect(await screen.findByText(/no puede ser más de 3 días en el futuro/)).toBeTruthy();
+    expect(screen.getByText("Guardar uso").disabled).toBe(true);
+  });
+
+  test("D16: fecha pasada, SIN admin -- bloqueada, sin campo de motivo", async () => {
+    const user = userEvent.setup();
+    render(<VialDetalle {...propsBase({ vial: capsulaUsable(), flagOn: true, esAdmin: false })} />);
+    await abrirFormUsarCapsula(user);
+    fireEvent.change(labelInput("Fecha de administración"), { target: { value: isoHoy(-1) } });
+    expect(await screen.findByText(/Sólo un admin puede registrar una fecha de administración pasada/)).toBeTruthy();
+    expect(screen.queryByText("Motivo de la fecha retroactiva (obligatorio)")).toBeNull();
+    expect(screen.getByText("Guardar uso").disabled).toBe(true);
+  });
+
+  test("D16: fecha pasada, admin SIN motivo -- bloqueada, con el campo visible", async () => {
+    const user = userEvent.setup();
+    render(<VialDetalle {...propsBase({ vial: capsulaUsable(), flagOn: true, esAdmin: true })} />);
+    await abrirFormUsarCapsula(user);
+    fireEvent.change(labelInput("Fecha de administración"), { target: { value: isoHoy(-1) } });
+    expect(await screen.findByText("Motivo de la fecha retroactiva (obligatorio)")).toBeTruthy();
+    expect(screen.getByText(/ingresá un motivo/i)).toBeTruthy();
+    expect(screen.getByText("Guardar uso").disabled).toBe(true);
+  });
+
+  test("D16: fecha pasada, admin CON motivo -- permitida", async () => {
+    const user = userEvent.setup();
+    render(<VialDetalle {...propsBase({ vial: capsulaUsable(), flagOn: true, esAdmin: true })} />);
+    await abrirFormUsarCapsula(user);
+    fireEvent.change(labelInput("Fecha de administración"), { target: { value: isoHoy(-1) } });
+    await user.type(labelInput("Motivo de la fecha retroactiva (obligatorio)"), "Carga demorada");
+    await user.type(labelInput("Valor medido (activímetro)"), "98000"); // µCi default
+    expect(screen.queryByText(/ingresá un motivo/i)).toBeNull();
+    expect(screen.getByText("Guardar uso").disabled).toBe(false);
+  });
+
+  test("aviso >15% entre medido y oficial -- no bloqueante", async () => {
+    const user = userEvent.setup();
+    render(<VialDetalle {...propsBase({ vial: capsulaUsable(), flagOn: true })} />);
+    await abrirFormUsarCapsula(user);
+    // 0 días -- oficial == actividadEtiqueta == 100 mCi. Medido muy por
+    // debajo (50 mCi, unidad mCi) para forzar el >15%.
+    await user.selectOptions(screen.getAllByRole("combobox").find((s) => s.value === "uci"), "mci");
+    await user.type(labelInput("Valor medido (activímetro)"), "50");
+    expect(await screen.findByText(/difiere del valor oficial en más de un 15%/)).toBeTruthy();
+    expect(screen.getByText("Guardar uso").disabled).toBe(false); // aviso, nunca bloqueo
+  });
+
+  test("Guardar llama a usarCapsula con esAdmin/motivo, y cierra el form", async () => {
+    const mod = await import("../../services/firestore/actas.js");
+    const user = userEvent.setup();
+    const onToast = vi.fn();
+    render(<VialDetalle {...propsBase({ vial: capsulaUsable(), flagOn: true, esAdmin: true, onToast })} />);
+    await abrirFormUsarCapsula(user);
+    fireEvent.change(labelInput("Fecha de administración"), { target: { value: isoHoy(-1) } });
+    await user.type(labelInput("Motivo de la fecha retroactiva (obligatorio)"), "Carga demorada");
+    await user.type(labelInput("Valor medido (activímetro)"), "98000");
+    await user.click(screen.getByText("Guardar uso"));
+    await waitFor(() => expect(mod.usarCapsula).toHaveBeenCalled());
+    const [vialId, datos] = mod.usarCapsula.mock.calls[0];
+    expect(vialId).toBe("c1");
+    expect(datos.esAdmin).toBe(true);
+    expect(datos.motivo).toBe("Carga demorada");
+    expect(datos.fechaAdministracion).toBe(isoHoy(-1));
+    expect(onToast).toHaveBeenCalledWith("Uso de cápsula registrado");
+    // El form se cierra (setMostrarUsarCapsula(false)) -- el botón "Usar
+    // cápsula" vuelve a aparecer en SU LUGAR porque este test no simula al
+    // padre empujando el uso nuevo de vuelta por la prop `extracciones`
+    // (eso es responsabilidad del listener real, fuera de este componente).
+    await waitFor(() => expect(screen.queryByText("Fecha de administración")).toBeNull());
+  });
+});
+
+describe("VialDetalle -- uso de cápsula registrado (punto C, Etapa 3b-2b)", () => {
+  function capsula(overrides = {}) {
+    return vial({ id: "c1", lote: "I131-CAPSULA-1", forma: "capsula", actividadCalibrada: 100, proveedor: "Lab", volumenInicial: undefined, ...overrides });
+  }
+  function uso(overrides = {}) {
+    return {
+      id: "uso-1", usoCapsulaDe: "c1", viales: [{ vialId: "c1" }],
+      fechaAdministracionCapsula: "2026-11-10", actividadCalculada: 91.72, actividadMedida: 90, diasDiferencia: 1,
+      ...overrides,
+    };
+  }
+
+  test("muestra fecha de administración, valor oficial, medido y días de diferencia", async () => {
+    render(<VialDetalle {...propsBase({ vial: capsula(), flagOn: true, extracciones: [uso()] })} />);
+    await screen.findByText("Uso registrado");
+    expect(screen.getByText("10/11/2026")).toBeTruthy();
+    expect(screen.getByText("91720.0 µCi")).toBeTruthy();
+    expect(screen.getByText("90000.0 µCi")).toBeTruthy();
+    expect(screen.getByText("1")).toBeTruthy();
+  });
+
+  test("con motivoFechaRetroactiva -- se muestra", async () => {
+    render(<VialDetalle {...propsBase({ vial: capsula(), flagOn: true, extracciones: [uso({ motivoFechaRetroactiva: "Carga demorada" })] })} />);
+    await screen.findByText("Uso registrado");
+    expect(screen.getByText(/Fecha retroactiva: Carga demorada/)).toBeTruthy();
+  });
+
+  test("sin motivoFechaRetroactiva -- no se muestra nada de retroactiva", async () => {
+    render(<VialDetalle {...propsBase({ vial: capsula(), flagOn: true, extracciones: [uso()] })} />);
+    await screen.findByText("Uso registrado");
+    expect(screen.queryByText(/Fecha retroactiva/)).toBeNull();
+  });
+
+  test("admin -- botón 'Anular' visible, llama a onAnular con el acta del USO (no del vial)", async () => {
+    const user = userEvent.setup();
+    const onAnular = vi.fn();
+    render(<VialDetalle {...propsBase({ vial: capsula(), flagOn: true, esAdmin: true, extracciones: [uso()], onAnular })} />);
+    await screen.findByText("Uso registrado");
+    await user.click(screen.getByText("Anular"));
+    expect(onAnular).toHaveBeenCalledWith(uso());
+  });
+
+  test("no admin -- sin botón 'Anular' sobre el uso", async () => {
+    render(<VialDetalle {...propsBase({ vial: capsula(), flagOn: true, esAdmin: false, extracciones: [uso()] })} />);
+    await screen.findByText("Uso registrado");
+    expect(screen.queryByText("Anular")).toBeNull();
+  });
+
+  test("con uso activo -- el botón 'Usar cápsula' no se vuelve a ofrecer", async () => {
+    render(<VialDetalle {...propsBase({ vial: capsula(), flagOn: true, extracciones: [uso()] })} />);
+    await screen.findByText("Uso registrado");
+    expect(screen.queryByText("Usar cápsula")).toBeNull();
+  });
+
+  test("uso ANULADO -- la cápsula vuelve a 'Disponible' y el botón 'Usar cápsula' reaparece", async () => {
+    const anulaciones = new Map([["uso-1", { motivo: "corrección" }]]);
+    render(<VialDetalle {...propsBase({ vial: capsula(), flagOn: true, extracciones: [uso()], anulaciones })} />);
+    await screen.findByText("Disponible");
+    expect(screen.getByText("Usar cápsula")).toBeTruthy();
+    expect(screen.queryByText("Uso registrado")).toBeNull();
   });
 });
 

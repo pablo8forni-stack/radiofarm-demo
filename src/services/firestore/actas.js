@@ -3,7 +3,7 @@ import { db } from "../../firebase.js";
 import { conMensajeDeContingencia } from "../../helpers/erroresRed.js";
 import { hoy, fmtFechaISO } from "../../helpers/formato.js";
 import { normalizarLoteSeisDigitos } from "../../helpers/lote.js";
-import { calcularCapsulaOficial } from "../../helpers/capsulaI131.js";
+import { calcularCapsulaOficial, validarRangoFechaAdministracionCapsula } from "../../helpers/capsulaI131.js";
 import { construirPayloadUsoCapsula } from "../../helpers/vialMadreHijoI131.js";
 
 const actasCol = collection(db, "actas");
@@ -498,7 +498,7 @@ export function prepararHijo({ hijo, preparacion }) {
 const CAP_INTENTOS_CAPSULA = 5;
 
 export function usarCapsula(vialId, datos) {
-  const { fechaAdministracion, actividadMedida, unidadActividadMedida, sedeId, usuarioEmail } = datos;
+  const { fechaAdministracion, actividadMedida, unidadActividadMedida, sedeId, usuarioEmail, esAdmin, motivo } = datos;
   return conMensajeDeContingencia(() =>
     runTransaction(db, async (tx) => {
       const vialSnap = await tx.get(doc(actasCol, vialId));
@@ -514,11 +514,19 @@ export function usarCapsula(vialId, datos) {
       if (oficial.bloqueado) {
         throw new Error("La fecha de administración no puede ser anterior a la fecha de la etiqueta de la cápsula.");
       }
+      // D16 (29/11, Etapa 3b-2b): rango de la fecha de administración,
+      // SIEMPRE relativo a HOY -- independiente del chequeo de arriba
+      // (D11, relativo a la fecha de la ETIQUETA). D11 se evalúa primero
+      // porque es un error de carga sobre el propio dato de la etiqueta;
+      // D16 es una política de ventana operativa, evaluada después.
+      const rango = validarRangoFechaAdministracionCapsula({ fechaAdministracion, hoy: hoy(), esAdmin, motivo });
+      if (!rango.ok) throw new Error(rango.mensaje);
       const payloadUso = construirPayloadUsoCapsula({
         sedeId, usuarioEmail, vialId,
         actividadCalculada: oficial.actividadOficial,
         actividadMedida, unidadActividadMedida,
         actividadEtiqueta, fechaEtiqueta, fechaAdministracionCapsula: fechaAdministracion, diasDiferencia: oficial.diasDiferencia,
+        motivoFechaRetroactiva: rango.esRetroactiva ? motivo.trim() : undefined,
       });
 
       for (let n = 1; n <= CAP_INTENTOS_CAPSULA; n++) {

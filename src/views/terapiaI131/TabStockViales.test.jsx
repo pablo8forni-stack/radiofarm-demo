@@ -117,6 +117,41 @@ describe("TabStockViales -- vigentes visibles, decaídos plegados bajo 'Ver ante
   });
 });
 
+// Orden del listado (29/11, Pablo): lo más nuevo por fecha/hora de CARGA
+// (v.fecha) arriba -- NUNCA por fecha de calibración (v.fechaCalibracion,
+// un dato tipeado a mano que puede no coincidir con el orden real de
+// carga). Antes de este cambio ordenaba por diasTranscurridos(fechaCalibracion)
+// ascendente -- este describe prueba justo el caso donde las 2 fechas
+// divergen, para no poder confundir "sigue funcionando por casualidad"
+// con "funciona por el criterio correcto".
+describe("TabStockViales -- orden del listado: lo más nuevo por fecha de CARGA arriba", () => {
+  test("vial calibrado hace MÁS tiempo pero CARGADO después queda arriba (criterio = fecha de carga, no de calibración)", async () => {
+    vialesParaTest = [
+      // Calibración vieja (10 días), pero CARGADO el último (hace 1 día).
+      vial({ id: "v1", lote: "I131-ORDEN-CALIB-VIEJA", fechaCalibracion: new Date(AHORA.getTime() - 10 * DIA_MS), fecha: new Date(AHORA.getTime() - 1 * DIA_MS) }),
+      // Calibración reciente (1 día), pero CARGADO antes (hace 10 días).
+      vial({ id: "v2", lote: "I131-ORDEN-CALIB-RECIENTE", fechaCalibracion: new Date(AHORA.getTime() - 1 * DIA_MS), fecha: new Date(AHORA.getTime() - 10 * DIA_MS) }),
+    ];
+    render(<TabStockViales catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} />);
+    const lotesEnOrden = [...new Set((await screen.findAllByText(/^I131-ORDEN-/)).map((el) => el.textContent))];
+    // Por fecha de CARGA (lo único correcto): el cargado hace 1 día va
+    // primero, aunque su calibración sea la más vieja de los dos.
+    expect(lotesEnOrden).toEqual(["I131-ORDEN-CALIB-VIEJA", "I131-ORDEN-CALIB-RECIENTE"]);
+  });
+
+  test("mismo criterio aplica al plegado 'Ver anteriores' (decaídos)", async () => {
+    const user = userEvent.setup();
+    vialesParaTest = [
+      vial({ id: "v1", lote: "I131-ORDEN-DEC-A", actividadCalibrada: 5, fechaCalibracion: new Date(HOY.getTime() - 60 * DIA_MS), fecha: new Date(AHORA.getTime() - 1 * DIA_MS) }),
+      vial({ id: "v2", lote: "I131-ORDEN-DEC-B", actividadCalibrada: 5, fechaCalibracion: new Date(HOY.getTime() - 90 * DIA_MS), fecha: new Date(AHORA.getTime() - 2 * DIA_MS) }),
+    ];
+    render(<TabStockViales catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} />);
+    await user.click(await screen.findByRole("button", { name: /Ver anteriores/ }));
+    const lotesEnOrden = [...new Set((await screen.findAllByText(/^I131-ORDEN-DEC-/)).map((el) => el.textContent))];
+    expect(lotesEnOrden).toEqual(["I131-ORDEN-DEC-A", "I131-ORDEN-DEC-B"]); // A se cargó después (hace 1 día) -- va primero
+  });
+});
+
 describe("TabStockViales -- la fecha de vencimiento NUNCA filtra ni oculta nada", () => {
   test("un vial VENCIDO pero vigente por decaimiento (poca actividad extraída, calibración reciente) sigue visible, sin pasar por 'Ver anteriores'", async () => {
     vialesParaTest = [vial({
@@ -390,7 +425,8 @@ describe("TabStockViales -- bandera PRENDIDA: stock madre/hijo (Etapa 3b-1)", ()
     await user.type(labelInput("Lote (como viene del proveedor)"), "MADRE-TEST-1");
     await user.type(labelInput("Fecha y hora de calibración"), "2026-11-09T10:00");
     await user.type(labelInput("Actividad calibrada (mCi)"), "1000");
-    await user.type(labelInput("Proveedor"), "IPEN");
+    // Minúscula a propósito -- prueba la normalización a MAYÚSCULAS (29/11).
+    await user.type(labelInput("Proveedor"), "ipen");
     await user.type(labelInput("Volumen recibido (mL)"), "100");
     await user.click(screen.getByText("Guardar stock madre"));
     await waitFor(() => expect(altaStockMadre).toHaveBeenCalled());
@@ -404,6 +440,7 @@ describe("TabStockViales -- bandera PRENDIDA: stock madre/hijo (Etapa 3b-1)", ()
     // guardarExtraccion rechazaría con "Unsupported field value:
     // undefined" al registrar cualquier extracción sobre este madre.
     expect(payload.sedeNombre).toBe("FUESMEN Central");
+    expect(payload.proveedor).toBe("IPEN"); // 29/11 -- normalizado al guardar
   });
 
   test("guardar con forma cápsula llama altaStockMadre sin ningún campo de volumen", async () => {
@@ -416,13 +453,15 @@ describe("TabStockViales -- bandera PRENDIDA: stock madre/hijo (Etapa 3b-1)", ()
     await user.type(labelInput("Lote (como viene del proveedor)"), "CAPSULA-TEST-1");
     await user.type(labelInput("Fecha y hora de calibración"), "2026-11-09T10:00");
     await user.type(labelInput("Actividad calibrada (mCi)"), "100");
-    await user.type(labelInput("Proveedor"), "Lab");
+    // Mixto a propósito -- prueba la normalización a MAYÚSCULAS (29/11).
+    await user.type(labelInput("Proveedor"), "Lab Nuclear");
     await user.click(screen.getByText("Guardar stock madre"));
     await waitFor(() => expect(altaStockMadre).toHaveBeenCalled());
     const payload = altaStockMadre.mock.calls[0][0];
     expect(payload.forma).toBe("capsula");
     expect("volumenInicial" in payload).toBe(false);
     expect(payload.sedeNombre).toBe("FUESMEN Central"); // 29/11, bug real
+    expect(payload.proveedor).toBe("LAB NUCLEAR"); // 29/11 -- normalizado al guardar
   });
 
   test("vial legado (sin forma) -- categoría visible + badge 'Legado'", async () => {

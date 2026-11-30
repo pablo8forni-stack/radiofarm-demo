@@ -105,11 +105,17 @@ export function construirPayloadHijo({
 // calcularCapsulaOficial, capsulaI131.js) desde el servicio, nunca se
 // recalcula acá. SIN mlExtraidos (la regla lo prohíbe para este caso,
 // Etapa 1): viales lleva un solo elemento con sólo vialId.
+// motivoFechaRetroactiva (29/11, Etapa 3b-2b, D16): opcional, igual
+// criterio que sedeNombre -- spread condicional, nunca un `undefined`
+// explícito. El servicio (usarCapsula) sólo lo pasa cuando la fecha de
+// administración resultó ser retroactiva (ver validarRangoFechaAdministracionCapsula,
+// capsulaI131.js); en cualquier otro caso el campo queda ausente del doc.
 export function construirPayloadUsoCapsula({
   sedeId, usuarioEmail, vialId,
   actividadCalculada,
   actividadMedida, unidadActividadMedida = "mci",
   actividadEtiqueta, fechaEtiqueta, fechaAdministracionCapsula, diasDiferencia,
+  motivoFechaRetroactiva,
 }) {
   return {
     sedeId, usuarioEmail,
@@ -118,5 +124,6 @@ export function construirPayloadUsoCapsula({
     actividadCalculada,
     actividadMedida: aMCi(actividadMedida, unidadActividadMedida),
     actividadEtiqueta, fechaEtiqueta, fechaAdministracionCapsula, diasDiferencia,
+    ...(motivoFechaRetroactiva != null ? { motivoFechaRetroactiva } : {}),
   };
 }
