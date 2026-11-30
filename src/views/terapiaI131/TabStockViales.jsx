@@ -28,19 +28,28 @@ import { estadoCapsula } from "../../helpers/capsulaI131.js";
 // mL) -- toda la actividad pasa a la dilución, nada se pierde.
 const VACIO_VIAL = { lote: "", categoria: "terapeutico", fechaCalibracion: "", actividadCalibrada: "", volumenAlicuota: "", volumenDiluyente: "", fechaVencimiento: "", obs: "" };
 
-// Orden del listado (29/11, Pablo) -- lo más nuevo arriba, por fecha/hora
-// de CARGA (v.fecha, el serverTimestamp real de cuándo se cargó el acta),
-// NUNCA por fecha de calibración (v.fechaCalibracion, un dato tipeado a
-// mano que puede no coincidir con el orden real de carga -- ej.: cargar
-// hoy un vial calibrado hace 3 días DESPUÉS de uno calibrado ayer; antes
-// de este cambio, el de ayer quedaba arriba por tener menos días
-// transcurridos, aunque el de hace 3 días se cargó más tarde). Mismo
-// patrón tsMillis ya repetido en otros archivos de este repo (TabPacientes.
-// jsx, HistorialPacienteI131.jsx, etc.) -- no hay un helper compartido.
+// Orden del listado (29/11, Pablo, detrás de vialMadreHijoHabilitada() --
+// ver porCategoriaYOrden) -- lo más nuevo arriba, por fecha/hora de CARGA
+// (v.fecha, el serverTimestamp real de cuándo se cargó el acta), NUNCA por
+// fecha de calibración (v.fechaCalibracion, un dato tipeado a mano que
+// puede no coincidir con el orden real de carga -- ej.: cargar hoy un
+// vial calibrado hace 3 días DESPUÉS de uno calibrado ayer; con el orden
+// viejo, el de ayer quedaba arriba por tener menos días transcurridos,
+// aunque el de hace 3 días se cargó más tarde). Mismo patrón tsMillis ya
+// repetido en otros archivos de este repo (TabPacientes.jsx,
+// HistorialPacienteI131.jsx, etc.) -- no hay un helper compartido.
+// Sentinel MAX_SAFE_INTEGER (no 0) para fecha ausente (29/11, ajuste de
+// Pablo) -- un acta recién cargada localmente, con el serverTimestamp()
+// todavía sin confirmar por el servidor, llega con `fecha` null en el
+// primer snapshot optimista. 0 la mandaba al FINAL (la más vieja posible);
+// el criterio real es "es la más nueva posible, todavía no tiene marca de
+// tiempo confirmada" -- por eso el sentinel más GRANDE, no el más chico.
+// Dos actas pendientes a la vez (sentinel igual) restan 0 entre sí -- el
+// sort es estable, mantienen su orden relativo original, nunca NaN.
 function tsMillis(fecha) {
-  if (!fecha) return 0;
+  if (!fecha) return Number.MAX_SAFE_INTEGER;
   const d = typeof fecha?.toDate === "function" ? fecha.toDate() : new Date(fecha);
-  return Number.isNaN(d.getTime()) ? 0 : d.getTime();
+  return Number.isNaN(d.getTime()) ? Number.MAX_SAFE_INTEGER : d.getTime();
 }
 
 // Stock madre/hijo I-131 (28/11, Etapa 3b-1) -- form NUEVO, detrás de
@@ -401,12 +410,22 @@ export function TabStockViales({ catalogo, usuario, esAdmin, onToast }) {
     return { vigentes: vig, decaidos: dec };
   }, [vialesPropios, extraccionesVigentesNoAnuladas, ahora, anulaciones, anulacionesCargadas]);
 
-  function porCategoriaYOrden(lista, categoria) {
-    return lista.filter((v) => !categoria || categoriaVial(v) === categoria)
-      .sort((a, b) => tsMillis(b.fecha) - tsMillis(a.fecha));
+  // Orden detrás de la bandera (29/11, ajuste de Pablo): con la bandera
+  // apagada, el listado queda EXACTAMENTE como estaba antes de este
+  // cambio (por días de calibración, ascendente) -- "bandera apagada =
+  // idéntico a hoy" aplica también a esta corrección chica, no sólo a las
+  // pantallas nuevas de madre/hijo.
+  // ordenNuevo como PARÁMETRO explícito, no por closure sobre flagOn --
+  // así la función no depende de nada del scope del componente, y los
+  // useMemo de abajo sólo necesitan listar flagOn (no la función en sí).
+  function porCategoriaYOrden(lista, categoria, ordenNuevo) {
+    const filtrada = lista.filter((v) => !categoria || categoriaVial(v) === categoria);
+    return ordenNuevo
+      ? filtrada.sort((a, b) => tsMillis(b.fecha) - tsMillis(a.fecha))
+      : filtrada.sort((a, b) => diasTranscurridos(a.fechaCalibracion) - diasTranscurridos(b.fechaCalibracion));
   }
-  const vigentesFiltrados = useMemo(() => porCategoriaYOrden(vigentes, filtroCategoria), [vigentes, filtroCategoria]);
-  const decaidosFiltrados = useMemo(() => porCategoriaYOrden(decaidos, filtroCategoria), [decaidos, filtroCategoria]);
+  const vigentesFiltrados = useMemo(() => porCategoriaYOrden(vigentes, filtroCategoria, flagOn), [vigentes, filtroCategoria, flagOn]);
+  const decaidosFiltrados = useMemo(() => porCategoriaYOrden(decaidos, filtroCategoria, flagOn), [decaidos, filtroCategoria, flagOn]);
 
   async function confirmarAnulacion(acta, motivo) {
     try {

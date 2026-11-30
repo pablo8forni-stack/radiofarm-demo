@@ -117,15 +117,15 @@ describe("TabStockViales -- vigentes visibles, decaídos plegados bajo 'Ver ante
   });
 });
 
-// Orden del listado (29/11, Pablo): lo más nuevo por fecha/hora de CARGA
-// (v.fecha) arriba -- NUNCA por fecha de calibración (v.fechaCalibracion,
-// un dato tipeado a mano que puede no coincidir con el orden real de
-// carga). Antes de este cambio ordenaba por diasTranscurridos(fechaCalibracion)
-// ascendente -- este describe prueba justo el caso donde las 2 fechas
-// divergen, para no poder confundir "sigue funcionando por casualidad"
-// con "funciona por el criterio correcto".
-describe("TabStockViales -- orden del listado: lo más nuevo por fecha de CARGA arriba", () => {
-  test("vial calibrado hace MÁS tiempo pero CARGADO después queda arriba (criterio = fecha de carga, no de calibración)", async () => {
+// Orden del listado (29/11, Pablo, AJUSTADO detrás de la bandera): lo más
+// nuevo por fecha/hora de CARGA (v.fecha) arriba -- NUNCA por fecha de
+// calibración (v.fechaCalibracion, un dato tipeado a mano que puede no
+// coincidir con el orden real de carga) -- pero SÓLO con la bandera
+// prendida. Apagada, el listado queda EXACTAMENTE como estaba antes de
+// esta corrección (por diasTranscurridos(fechaCalibracion) ascendente).
+describe("TabStockViales -- orden del listado: lo más nuevo por fecha de CARGA arriba (detrás de la bandera)", () => {
+  test("bandera PRENDIDA: vial calibrado hace MÁS tiempo pero CARGADO después queda arriba (criterio = fecha de carga, no de calibración)", async () => {
+    FLAG_MADRE_HIJO = true;
     vialesParaTest = [
       // Calibración vieja (10 días), pero CARGADO el último (hace 1 día).
       vial({ id: "v1", lote: "I131-ORDEN-CALIB-VIEJA", fechaCalibracion: new Date(AHORA.getTime() - 10 * DIA_MS), fecha: new Date(AHORA.getTime() - 1 * DIA_MS) }),
@@ -139,7 +139,22 @@ describe("TabStockViales -- orden del listado: lo más nuevo por fecha de CARGA 
     expect(lotesEnOrden).toEqual(["I131-ORDEN-CALIB-VIEJA", "I131-ORDEN-CALIB-RECIENTE"]);
   });
 
-  test("mismo criterio aplica al plegado 'Ver anteriores' (decaídos)", async () => {
+  test("bandera APAGADA: el mismo caso de arriba queda en el orden VIEJO (por días de calibración, ascendente)", async () => {
+    FLAG_MADRE_HIJO = false;
+    vialesParaTest = [
+      vial({ id: "v1", lote: "I131-ORDEN-CALIB-VIEJA", fechaCalibracion: new Date(AHORA.getTime() - 10 * DIA_MS), fecha: new Date(AHORA.getTime() - 1 * DIA_MS) }),
+      vial({ id: "v2", lote: "I131-ORDEN-CALIB-RECIENTE", fechaCalibracion: new Date(AHORA.getTime() - 1 * DIA_MS), fecha: new Date(AHORA.getTime() - 10 * DIA_MS) }),
+    ];
+    render(<TabStockViales catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} />);
+    const lotesEnOrden = [...new Set((await screen.findAllByText(/^I131-ORDEN-/)).map((el) => el.textContent))];
+    // Por días de calibración ascendente (criterio viejo): el de
+    // calibración más RECIENTE (menos días transcurridos) va primero --
+    // exactamente al revés que con la bandera prendida.
+    expect(lotesEnOrden).toEqual(["I131-ORDEN-CALIB-RECIENTE", "I131-ORDEN-CALIB-VIEJA"]);
+  });
+
+  test("bandera PRENDIDA: mismo criterio aplica al plegado 'Ver anteriores' (decaídos)", async () => {
+    FLAG_MADRE_HIJO = true;
     const user = userEvent.setup();
     vialesParaTest = [
       vial({ id: "v1", lote: "I131-ORDEN-DEC-A", actividadCalibrada: 5, fechaCalibracion: new Date(HOY.getTime() - 60 * DIA_MS), fecha: new Date(AHORA.getTime() - 1 * DIA_MS) }),
@@ -149,6 +164,21 @@ describe("TabStockViales -- orden del listado: lo más nuevo por fecha de CARGA 
     await user.click(await screen.findByRole("button", { name: /Ver anteriores/ }));
     const lotesEnOrden = [...new Set((await screen.findAllByText(/^I131-ORDEN-DEC-/)).map((el) => el.textContent))];
     expect(lotesEnOrden).toEqual(["I131-ORDEN-DEC-A", "I131-ORDEN-DEC-B"]); // A se cargó después (hace 1 día) -- va primero
+  });
+
+  // Ajuste de Pablo (29/11): una acta recién cargada localmente, con
+  // serverTimestamp() todavía sin confirmar, llega con fecha null en el
+  // primer snapshot optimista -- tiene que verse como la MÁS NUEVA
+  // (arriba), no como la más vieja (abajo).
+  test("bandera PRENDIDA: vial con fecha NULA (serverTimestamp sin confirmar) se ordena ARRIBA, como el más nuevo", async () => {
+    FLAG_MADRE_HIJO = true;
+    vialesParaTest = [
+      vial({ id: "v1", lote: "I131-ORDEN-CONFIRMADO", fechaCalibracion: HOY, fecha: new Date(AHORA.getTime() - 1 * DIA_MS) }),
+      vial({ id: "v2", lote: "I131-ORDEN-PENDIENTE", fechaCalibracion: HOY, fecha: null }),
+    ];
+    render(<TabStockViales catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} />);
+    const lotesEnOrden = [...new Set((await screen.findAllByText(/^I131-ORDEN-/)).map((el) => el.textContent))];
+    expect(lotesEnOrden).toEqual(["I131-ORDEN-PENDIENTE", "I131-ORDEN-CONFIRMADO"]);
   });
 });
 
