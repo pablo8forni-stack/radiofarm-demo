@@ -1,5 +1,5 @@
 import { describe, test, expect } from "vitest";
-import { calcularCapsulaOficial, estadoCapsula, redondearActividadOficial, validarRangoFechaAdministracionCapsula } from "./capsulaI131.js";
+import { calcularCapsulaOficial, estadoCapsula, redondearActividadOficial, validarRangoFechaAdministracionCapsula, siguienteIntentoCapsula, fechaCapsulaEsFutura } from "./capsulaI131.js";
 
 describe("redondearActividadOficial() -- 2 decimales, Math.round(x*100)/100", () => {
   test("ya redondo -- sin cambios", () => {
@@ -132,5 +132,55 @@ describe("estadoCapsula() -- binario (disponible/usada), sin pasar por estadoDec
     // test confirma que ninguna cápsula necesita esos campos para calcular
     // su estado.
     expect(() => estadoCapsula(capsulaId, [{ id: "uso-1", usoCapsulaDe: capsulaId }], new Map())).not.toThrow();
+  });
+});
+
+describe("siguienteIntentoCapsula() -- Etapa B2, mismo criterio que usarCapsula del lado del servicio", () => {
+  const vialId = "capsula-1";
+
+  test("sin ningún intento previo -- n=1", () => {
+    expect(siguienteIntentoCapsula(vialId, [], new Map())).toBe(1);
+  });
+
+  test("intento 1 anulado -- n=2 (el id capsula_<vialId>_1 queda usado para siempre, nunca se reescribe)", () => {
+    const extracciones = [{ id: "capsula_capsula-1_1" }];
+    const anulaciones = new Map([["capsula_capsula-1_1", {}]]);
+    expect(siguienteIntentoCapsula(vialId, extracciones, anulaciones)).toBe(2);
+  });
+
+  test("intentos 1 y 2 anulados -- n=3", () => {
+    const extracciones = [{ id: "capsula_capsula-1_1" }, { id: "capsula_capsula-1_2" }];
+    const anulaciones = new Map([["capsula_capsula-1_1", {}], ["capsula_capsula-1_2", {}]]);
+    expect(siguienteIntentoCapsula(vialId, extracciones, anulaciones)).toBe(3);
+  });
+
+  test("intento 1 ACTIVO (sin anular) -- null (cápsula usada, defensivo -- no debería llamarse en este caso)", () => {
+    const extracciones = [{ id: "capsula_capsula-1_1" }];
+    expect(siguienteIntentoCapsula(vialId, extracciones, new Map())).toBeNull();
+  });
+
+  test("los 5 intentos existen y están anulados -- null (agotado)", () => {
+    const extracciones = [1, 2, 3, 4, 5].map((n) => ({ id: `capsula_capsula-1_${n}` }));
+    const anulaciones = new Map(extracciones.map((e) => [e.id, {}]));
+    expect(siguienteIntentoCapsula(vialId, extracciones, anulaciones)).toBeNull();
+  });
+
+  test("extracciones de OTRA cápsula no afectan el cálculo", () => {
+    const extracciones = [{ id: "capsula_otra-capsula_1" }];
+    expect(siguienteIntentoCapsula(vialId, extracciones, new Map())).toBe(1);
+  });
+});
+
+describe("fechaCapsulaEsFutura() -- excepción SOLO-CLIENTE más, SOLO aplica con cápsula elegida", () => {
+  test("hoy -- no es futura", () => {
+    expect(fechaCapsulaEsFutura("2026-11-29", "2026-11-29")).toBe(false);
+  });
+
+  test("ayer (carga tardía normal) -- no es futura", () => {
+    expect(fechaCapsulaEsFutura("2026-11-28", "2026-11-29")).toBe(false);
+  });
+
+  test("mañana -- ES futura", () => {
+    expect(fechaCapsulaEsFutura("2026-11-30", "2026-11-29")).toBe(true);
   });
 });

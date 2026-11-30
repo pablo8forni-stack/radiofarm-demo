@@ -19,7 +19,7 @@
 // por identidad -- exactamente la causa del bug real. Esto es 100%
 // determinístico: no depende de timing de red ni de la velocidad de tipeo.
 import { describe, test, expect, vi, afterEach, beforeEach } from "vitest";
-import { cleanup, render, screen, act, fireEvent } from "@testing-library/react";
+import { cleanup, render, screen, act, fireEvent, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { TabPacientes } from "./TabPacientes.jsx";
 
@@ -114,6 +114,15 @@ vi.mock("../../services/firestore/actas.js", () => ({
     cb(actasI131PorTipo[tipo] || []);
     return () => { actasI131Callbacks[tipo] = (actasI131Callbacks[tipo] || []).filter((c) => c !== cb); };
   },
+  // listenActasSinLimite (Etapa B2, 29/11) -- mismo mock que listenActas
+  // de arriba: estos tests prueban la MECÁNICA de vinculación con
+  // fixtures chicas, nunca el límite de cantidad en sí (eso está cubierto
+  // aparte, scripts/testing/*.mjs). Comparte actasI131PorTipo/Callbacks.
+  listenActasSinLimite: (tipo, cb) => {
+    (actasI131Callbacks[tipo] ||= []).push(cb);
+    cb(actasI131PorTipo[tipo] || []);
+    return () => { actasI131Callbacks[tipo] = (actasI131Callbacks[tipo] || []).filter((c) => c !== cb); };
+  },
   // Ajuste D (9/11, decaído I-131): mismo mock que listenActas de arriba --
   // ignora `desde` a propósito (los tests de este archivo prueban la
   // MECÁNICA de vinculación/decaimiento con fixtures chicas, no la ventana
@@ -153,6 +162,7 @@ vi.mock("../../services/firestore/actas.js", () => ({
   addActaI131Captacion: vi.fn(async () => {}),
   addActaI131Centellograma: vi.fn(async () => {}),
   addActaI131CaptacionCentellograma: vi.fn(async () => {}),
+  crearDosisConUsoCapsula: vi.fn(async () => ({ dosisId: "dosis-nueva-id", usoId: "uso-nueva-id" })),
 }));
 
 // estadoPorLoteDosisUnica/disponiblesDesdeEstadoPorLote: versión mínima y
@@ -659,6 +669,217 @@ describe("TabPacientes -- rótulo de 'cápsula sellada' según la bandera madre/
     await abrirPickerI131(user);
     expect(screen.getByText("Cápsula sin stock cargado (lote anterior al sistema)")).toBeTruthy();
     expect(screen.queryByText("Es una cápsula sellada (sin extracción de vial)")).toBeNull();
+  });
+});
+
+// "Cápsula de stock" (Etapa B3, 29/11) -- 3ª opción XOR, detrás de
+// vialMadreHijoHabilitada(), SOLO para los 3 tipos con requiereExtraccion
+// (ablativa, dosis, dosis_barrido).
+describe("TabPacientes -- 'Cápsula de stock' (Etapa B3)", () => {
+  function capsulaVial(overrides = {}) {
+    return { id: "cap-1", tipo: "i131_vial", sedeId: "central", forma: "capsula", lote: "CAPSULA-B3", actividadCalibrada: 100, fechaCalibracion: new Date(), ...overrides };
+  }
+  async function abrirPickerI131(user, tipo = "dosis_barrido") {
+    render(<TabPacientes catalogo={catalogo} usuario={usuarioConAccesoI131} esAdmin={false} onToast={vi.fn()} nav={null} />);
+    await user.click(await screen.findByText("+ Manual"));
+    await user.click(screen.getByText("¿Es un caso distinto a Tc-99m?"));
+    await user.selectOptions(labelInput("Isótopo"), "i131");
+    await user.selectOptions(labelInput("Tipo de registro"), tipo);
+  }
+  async function elegirFechaReal(valorDatetimeLocal) {
+    fireEvent.click(screen.getByText("Es una carga con fecha distinta"));
+    fireEvent.change(labelInput("Fecha real de atención"), { target: { value: valorDatetimeLocal } });
+  }
+
+  beforeEach(() => { FLAG_MADRE_HIJO = true; actasI131PorTipo.i131_vial = []; actasI131PorTipo.i131_extraccion = []; });
+  afterEach(() => { actasI131PorTipo = {}; actasI131Callbacks = {}; anulacionesParaTest = []; });
+
+  test("aparece con la bandera prendida, para los 3 tipos con requiereExtraccion (ablativa/dosis/dosis_barrido)", async () => {
+    const user = userEvent.setup();
+    for (const tipo of ["ablativa", "dosis", "dosis_barrido"]) {
+      cleanup();
+      await abrirPickerI131(user, tipo);
+      expect(screen.getByText("Cápsula de stock")).toBeTruthy();
+    }
+  });
+
+  test("NO aparece para un tipo sin requiereExtraccion (Captación), aunque la bandera esté prendida", async () => {
+    const user = userEvent.setup();
+    await abrirPickerI131(user, "captacion");
+    expect(screen.queryByText("Cápsula de stock")).toBeNull();
+  });
+
+  test("bandera APAGADA -- el selector no existe, idéntico a antes de esta etapa", async () => {
+    FLAG_MADRE_HIJO = false;
+    const user = userEvent.setup();
+    await abrirPickerI131(user);
+    expect(screen.queryByText("Cápsula de stock")).toBeNull();
+  });
+
+  test("lista SOLO cápsulas disponibles -- excluye usada (uso activo) y anulada", async () => {
+    actasI131PorTipo.i131_vial = [
+      capsulaVial({ id: "cap-disponible", lote: "DISPONIBLE" }),
+      capsulaVial({ id: "cap-usada", lote: "USADA" }),
+      capsulaVial({ id: "cap-anulada", lote: "ANULADA" }),
+    ];
+    actasI131PorTipo.i131_extraccion = [
+      { id: "uso-activo", tipo: "i131_extraccion", fecha: new Date(), usoCapsulaDe: "cap-usada", actividadCalculada: 98, actividadMedida: 98, viales: [{ vialId: "cap-usada" }] },
+    ];
+    anulacionesParaTest = [{ anulaId: "cap-anulada", motivo: "error" }];
+    const user = userEvent.setup();
+    await abrirPickerI131(user);
+    const valores = Array.from(labelInput("Cápsula de stock").querySelectorAll("option")).map((o) => o.value);
+    expect(valores).toContain("cap-disponible");
+    expect(valores).not.toContain("cap-usada");
+    expect(valores).not.toContain("cap-anulada");
+  });
+
+  test("D13: al elegir, sugiere actividadAdministrada = oficial SOLO si el campo está vacío", async () => {
+    actasI131PorTipo.i131_vial = [capsulaVial()]; // 0 días -- oficial == actividadCalibrada == 100
+    const user = userEvent.setup();
+    await abrirPickerI131(user);
+    await user.selectOptions(labelInput("Cápsula de stock"), "cap-1");
+    expect(labelInput("Actividad administrada (mCi)").value).toBe("100");
+  });
+
+  test("D13: con el campo YA tipeado -- NO lo pisa", async () => {
+    actasI131PorTipo.i131_vial = [capsulaVial()];
+    const user = userEvent.setup();
+    await abrirPickerI131(user);
+    await user.type(labelInput("Actividad administrada (mCi)"), "5");
+    await user.selectOptions(labelInput("Cápsula de stock"), "cap-1");
+    expect(labelInput("Actividad administrada (mCi)").value).toBe("5");
+  });
+
+  test("vista previa del valor oficial en las DOS unidades", async () => {
+    actasI131PorTipo.i131_vial = [capsulaVial()];
+    const user = userEvent.setup();
+    await abrirPickerI131(user);
+    await user.selectOptions(labelInput("Cápsula de stock"), "cap-1");
+    expect(await screen.findByText(/100 mCi \/ 100000 µCi/)).toBeTruthy();
+  });
+
+  test("aviso NO bloqueante >15% entre oficial y administrada, con pareceErrorDeUnidad", async () => {
+    actasI131PorTipo.i131_vial = [capsulaVial()]; // oficial = 100
+    const user = userEvent.setup();
+    await abrirPickerI131(user);
+    await user.selectOptions(labelInput("Cápsula de stock"), "cap-1");
+    const input = labelInput("Actividad administrada (mCi)");
+    await user.clear(input);
+    await user.type(input, "50"); // bien lejos del oficial (100)
+    expect(await screen.findByText(/difiere del valor oficial de la cápsula en más de un 15%/)).toBeTruthy();
+  });
+
+  test("D11: etiqueta con fecha futura respecto de HOY -- bloqueado, mensaje claro, Guardar deshabilitado", async () => {
+    // Etiqueta 5 días en el futuro -- fechaParaOficial (hoy, sin
+    // fechaRealAtencion) queda ANTES de la etiqueta.
+    actasI131PorTipo.i131_vial = [capsulaVial({ fechaCalibracion: new Date(Date.now() + 5 * 24 * 60 * 60 * 1000) })];
+    const user = userEvent.setup();
+    await abrirPickerI131(user);
+    await user.selectOptions(labelInput("Cápsula de stock"), "cap-1");
+    expect(await screen.findByText(/no puede ser anterior a la fecha de la etiqueta/)).toBeTruthy();
+    expect(screen.getByText("Guardar registro").disabled).toBe(true);
+  });
+
+  test("fecha FUTURA (fechaRealAtencion) -- bloqueada SOLO porque hay una cápsula elegida", async () => {
+    actasI131PorTipo.i131_vial = [capsulaVial()];
+    const user = userEvent.setup();
+    await abrirPickerI131(user);
+    await user.selectOptions(labelInput("Cápsula de stock"), "cap-1");
+    const mañana = new Date(Date.now() + 24 * 60 * 60 * 1000);
+    const iso = `${mañana.getFullYear()}-${String(mañana.getMonth() + 1).padStart(2, "0")}-${String(mañana.getDate()).padStart(2, "0")}T10:00`;
+    await elegirFechaReal(iso);
+    expect(await screen.findByText(/no puede ser futura/)).toBeTruthy();
+    expect(screen.getByText("Guardar registro").disabled).toBe(true);
+  });
+
+  test("fecha FUTURA (fechaRealAtencion), SIN cápsula elegida -- NO se bloquea (la excepción es sólo con cápsula)", async () => {
+    const user = userEvent.setup();
+    await abrirPickerI131(user);
+    const mañana = new Date(Date.now() + 24 * 60 * 60 * 1000);
+    const iso = `${mañana.getFullYear()}-${String(mañana.getMonth() + 1).padStart(2, "0")}-${String(mañana.getDate()).padStart(2, "0")}T10:00`;
+    await elegirFechaReal(iso);
+    expect(screen.queryByText(/no puede ser futura/)).toBeNull();
+  });
+
+  test("Lote / cápsula se autocompleta de SOLO LECTURA con el lote de la cápsula elegida", async () => {
+    actasI131PorTipo.i131_vial = [capsulaVial({ lote: "CAPSULA-AUTOCOMPLETADA" })];
+    const user = userEvent.setup();
+    await abrirPickerI131(user, "dosis");
+    await user.selectOptions(labelInput("Cápsula de stock"), "cap-1");
+    const loteInput = labelInput("Lote / cápsula");
+    expect(loteInput.value).toBe("CAPSULA-AUTOCOMPLETADA");
+    expect(loteInput.disabled).toBe(true);
+  });
+
+  test("XOR: elegir una cápsula de stock limpia 'Extracción relacionada' (sin dejarla deshabilitada -- se puede volver a elegir directo)", async () => {
+    actasI131PorTipo.i131_vial = [capsulaVial()];
+    actasI131PorTipo.i131_extraccion = [{ id: "ex1", tipo: "i131_extraccion", fecha: new Date(), actividadMedida: 10, viales: [] }];
+    const user = userEvent.setup();
+    await abrirPickerI131(user);
+    await user.selectOptions(labelInput("Extracción relacionada"), "ex1");
+    await user.selectOptions(labelInput("Cápsula de stock"), "cap-1");
+    expect(labelInput("Extracción relacionada").value).toBe("");
+    expect(labelInput("Extracción relacionada").disabled).toBe(false);
+  });
+
+  test("XOR: elegir 'Extracción relacionada' limpia la cápsula de stock ya elegida (sin dejarla deshabilitada)", async () => {
+    actasI131PorTipo.i131_vial = [capsulaVial()];
+    actasI131PorTipo.i131_extraccion = [{ id: "ex1", tipo: "i131_extraccion", fecha: new Date(), actividadMedida: 10, viales: [] }];
+    const user = userEvent.setup();
+    await abrirPickerI131(user);
+    await user.selectOptions(labelInput("Cápsula de stock"), "cap-1");
+    await user.selectOptions(labelInput("Extracción relacionada"), "ex1");
+    expect(labelInput("Cápsula de stock").value).toBe("");
+    expect(labelInput("Cápsula de stock").disabled).toBe(false);
+  });
+
+  test("XOR: tildar 'cápsula sellada' limpia la cápsula de stock ya elegida", async () => {
+    actasI131PorTipo.i131_vial = [capsulaVial()];
+    const user = userEvent.setup();
+    await abrirPickerI131(user);
+    await user.selectOptions(labelInput("Cápsula de stock"), "cap-1");
+    const checkbox = screen.getByLabelText("Cápsula sin stock cargado (lote anterior al sistema)");
+    fireEvent.click(checkbox);
+    expect(labelInput("Cápsula de stock").value).toBe("");
+  });
+
+  test("fecha: usa fechaRealAtencion (sólo día) en vez de hoy para el oficial, cuando fue informada", async () => {
+    // Etiqueta 2 días antes de HOY -- con fechaRealAtencion == HOY (sin
+    // informar), el oficial sería "2 días de diferencia"; informando
+    // fechaRealAtencion == fecha de la ETIQUETA, pasa a ser "0 días".
+    const etiqueta = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
+    actasI131PorTipo.i131_vial = [capsulaVial({ fechaCalibracion: etiqueta })];
+    const user = userEvent.setup();
+    await abrirPickerI131(user);
+    await user.selectOptions(labelInput("Cápsula de stock"), "cap-1");
+    expect(await screen.findByText(/2 días de diferencia/)).toBeTruthy();
+
+    const iso = `${etiqueta.getFullYear()}-${String(etiqueta.getMonth() + 1).padStart(2, "0")}-${String(etiqueta.getDate()).padStart(2, "0")}T09:00`;
+    await elegirFechaReal(iso);
+    expect(await screen.findByText(/0 días de diferencia/)).toBeTruthy();
+  });
+
+  test("Guardar llama a crearDosisConUsoCapsula con capsula/intentoNro/fechaParaOficial correctos", async () => {
+    const mod = await import("../../services/firestore/actas.js");
+    actasI131PorTipo.i131_vial = [capsulaVial()];
+    const user = userEvent.setup();
+    await abrirPickerI131(user);
+    await user.selectOptions(labelInput("Cápsula de stock"), "cap-1");
+    await user.type(labelInput("N° de Ficha"), "888001");
+    await user.type(labelInput("Apellido y nombre"), "Paciente Capsula");
+    await user.type(labelInput("DNI"), "1");
+    await act(async () => {
+      resolverFichaIntentoDeferido.resolver({ intento: "1" });
+      await resolverFichaIntentoDeferido.promesa;
+    });
+    await user.click(screen.getByText("Guardar registro"));
+    await waitFor(() => expect(mod.crearDosisConUsoCapsula).toHaveBeenCalled());
+    const args = mod.crearDosisConUsoCapsula.mock.calls[0][0];
+    expect(args.tipoDosis).toBe("i131_dosis_barrido");
+    expect(args.capsula.id).toBe("cap-1");
+    expect(args.intentoNro).toBe(1);
+    expect(args.datosDosis.extraccionId).toBeUndefined(); // lo resuelve el servicio, no la pantalla
   });
 });
 

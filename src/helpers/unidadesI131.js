@@ -45,3 +45,17 @@ export function pareceErrorDeUnidad(actividadMedidaMCi, actividadCalculadaMCi) {
   const relacion = actividadMedidaMCi / actividadCalculadaMCi;
   return (relacion >= 500 && relacion <= 2000) || (relacion >= 1 / 2000 && relacion <= 1 / 500);
 }
+
+// Valor oficial de una cápsula, en las DOS unidades a la vez (Etapa B3,
+// 29/11, pedido de Pablo) -- a diferencia de mCiATextoMicroCi (SIEMPRE
+// µCi, 1 decimal fijo con ".0" aunque sea redondo), acá se redondea a 2
+// decimales y se recorta cualquier cero sobrante (Number(...).toString()
+// descarta los ceros de más -- "100.00" -> 100 -> "100", "14.50" -> 14.5
+// -> "14.5") -- mismo motivo que redondearActividadOficial (capsulaI131.js)
+// para el redondeo en sí, esto sólo cambia cómo se MUESTRA.
+function fmtSinCeroSobrante(n) {
+  return Number(n.toFixed(2)).toString();
+}
+export function fmtOficialDosUnidades(actividadOficialMCi) {
+  return `${fmtSinCeroSobrante(actividadOficialMCi)} mCi / ${fmtSinCeroSobrante(actividadOficialMCi * 1000)} µCi`;
+}

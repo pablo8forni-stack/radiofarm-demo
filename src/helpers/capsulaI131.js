@@ -88,3 +88,45 @@ export function estadoCapsula(capsulaId, extracciones, anulaciones) {
   const usoActivo = extracciones.some((e) => e.usoCapsulaDe === capsulaId && !anulaciones.has(e.id));
   return usoActivo ? "usada" : "disponible";
 }
+
+const CAP_INTENTOS_CAPSULA = 5;
+
+// Próximo intento n (1..5) para un uso de cápsula -- MISMO criterio que ya
+// usa usarCapsula del lado del servicio (actas.js), reescrito como función
+// PURA sobre datos YA CARGADOS en el cliente (Etapa B2, 29/11): el id
+// capsula_<vialId>_<n> es determinístico y create-only (firestore.rules) --
+// una vez escrito, ese id queda usado PARA SIEMPRE así esté anulado (no se
+// reescribe, se pasa al siguiente n). Recorre n=1..5: si el id todavía no
+// existe en `extracciones`, ese n está libre. Si existe y está anulado
+// (anulaciones.has), se descarta y sigue al próximo n. Si existe y NO está
+// anulado, la cápsula tiene un uso ACTIVO -- no hay ningún n disponible
+// (null); en la práctica esto no debería pasar nunca si el llamador sólo
+// ofrece cápsulas con estadoCapsula()==='disponible', pero la función es
+// defensiva igual. Si los 5 ya existen y los 5 están anulados, también
+// devuelve null -- el servicio (crearDosisConUsoCapsula) da el mensaje
+// amigable en cualquiera de los 2 casos, sin distinguirlos (la pantalla ya
+// filtra lo primero antes de llegar acá).
+export function siguienteIntentoCapsula(vialId, extracciones, anulaciones) {
+  for (let n = 1; n <= CAP_INTENTOS_CAPSULA; n++) {
+    const id = `capsula_${vialId}_${n}`;
+    const existe = extracciones.some((e) => e.id === id);
+    if (!existe) return n;
+    if (!anulaciones.has(id)) return null;
+  }
+  return null;
+}
+
+// Fecha futura (Etapa B2/B3, 29/11, decisión de Pablo) -- EXCEPCIÓN
+// SOLO-CLIENTE más (no reforzada por firestore.rules, mismo criterio que
+// D9/D2/D11 de este mismo plan): a diferencia de una carga tardía normal
+// (fechaRealAtencion de un día anterior, sin cápsula -- eso sigue sin
+// ninguna validación, como siempre), una fecha FUTURA sólo se bloquea
+// cuando hay una cápsula de stock elegida, porque el valor OFICIAL
+// (calcularCapsulaOficial) depende de esta fecha para decaer la etiqueta
+// -- no tiene sentido "oficial" de un día que todavía no llegó. Pantalla
+// (TabPacientes.jsx) y servicio (crearDosisConUsoCapsula, actas.js) llaman
+// a ESTA MISMA función para no poder desalinearse (mismo criterio ya
+// usado para D11/D16 en la ronda anterior).
+export function fechaCapsulaEsFutura(fechaParaOficial, hoyISO) {
+  return diferenciaDias(hoyISO, fechaParaOficial) > 0;
+}

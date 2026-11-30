@@ -3,7 +3,7 @@ import { db } from "../../firebase.js";
 import { conMensajeDeContingencia } from "../../helpers/erroresRed.js";
 import { hoy, fmtFechaISO } from "../../helpers/formato.js";
 import { normalizarLoteSeisDigitos } from "../../helpers/lote.js";
-import { calcularCapsulaOficial, validarRangoFechaAdministracionCapsula } from "../../helpers/capsulaI131.js";
+import { calcularCapsulaOficial, validarRangoFechaAdministracionCapsula, fechaCapsulaEsFutura } from "../../helpers/capsulaI131.js";
 import { construirPayloadUsoCapsula } from "../../helpers/vialMadreHijoI131.js";
 
 const actasCol = collection(db, "actas");
@@ -542,6 +542,84 @@ export function usarCapsula(vialId, datos) {
       throw new Error("Esta cápsula ya tuvo demasiadas correcciones de uso -- contactá soporte.");
     })
   );
+}
+
+// crearDosisConUsoCapsula -- "propuesta B atómica" (29/11, Etapa B2,
+// aprobada por Pablo): el uso de la cápsula y la dosis de paciente que lo
+// referencia se escriben JUNTOS, en UN SOLO writeBatch PLANO -- SIN
+// transacción y SIN ninguna lectura previa, mismo criterio offline-safe
+// que crearActaConFicha. La garantía real contra 2 técnicos eligiendo la
+// misma cápsula a la vez es el id create-only capsula_<vialId>_<n>
+// (firestore.rules, allow update:false) -- no una lectura: si ambos
+// calculan el mismo n (ninguno vio todavía el write del otro), el que
+// llega después pierde TODO el batch (uso + dosis + fichasUsadas caen
+// juntos), nunca sólo una parte.
+//
+// `capsula` ({ id, actividadCalibrada, fechaCalibracion }) y `intentoNro`
+// ya vienen resueltos por el llamador con datos YA CARGADOS en memoria
+// (vialesI131/extraccionesI131, TabPacientes.jsx) -- ver
+// siguienteIntentoCapsula (capsulaI131.js), mismo criterio que
+// fichaIntentoNro ya resuelto por resolverFichaIntento antes de llegar
+// acá. `datosDosis` es el mismo payload que ya arma TabPacientes.jsx para
+// addActaI131Ablativa/Dosis/DosisBarrido (sedeId, usuarioEmail,
+// pacienteFicha, fichaIntentoNro, pacienteNombre, pacienteDni,
+// actividadAdministrada YA en mCi -- estos 3 tipos siempre la tipean en
+// mCi, nunca µCi, ver TabPacientes.jsx#guardar -- lote/indicacion si
+// aplica, observacion), SIN extraccionId/sinExtraccionVial (los resuelve
+// esta función). `fechaParaOficial` ("YYYY-MM-DD") es fechaRealAtencion
+// recortada a día si se informó, o hoy() si no -- la resuelve el
+// llamador (TabPacientes.jsx), nunca esta función.
+//
+// D11 (fecha anterior a la etiqueta) y fecha futura (D13/B3, excepción
+// SOLO-CLIENTE más, ver fechaCapsulaEsFutura) se validan AQUÍ TAMBIÉN,
+// con mensaje claro -- nunca confía sólo en que la pantalla ya los haya
+// bloqueado antes de llamar.
+//
+// fichasUsadas: NO se llama a crearActaConFicha (ésa arma y commitea SU
+// PROPIO batch de 2 escrituras, no se puede inyectar una 3ª adentro) --
+// se reusan fichaUsadaRef/datosFichaUsada (los mismos helpers que
+// crearActaConFicha ya usa internamente) para no duplicar la fórmula del
+// marcador, sólo se las agrega como una escritura más de este batch.
+//
+// async (29/11, hallazgo real al escribir los tests de emulador) -- NO
+// una función plana: los 3 `throw` de abajo (D11, fecha futura, intento
+// agotado) son chequeos SÍNCRONOS, antes de llegar a ningún batch.commit().
+// Sin `async`, esos throw escapan CRUDOS (nunca se convierten en una
+// promise rechazada) -- igual que el bug real ya encontrado y corregido
+// en addActaI131Extraccion esta misma sesión: rompían el patrón fire-and-
+// forget (`.then().catch()`) que TabPacientes.jsx#guardar() necesita,
+// porque el throw pasa ANTES de que exista ningún `.catch()` que lo
+// atrape.
+export async function crearDosisConUsoCapsula({ tipoDosis, datosDosis, capsula, intentoNro, fechaParaOficial }) {
+  const fechaEtiqueta = fmtFechaISO(capsula.fechaCalibracion);
+  const oficial = calcularCapsulaOficial({ actividadEtiqueta: capsula.actividadCalibrada, fechaEtiqueta, fechaAdministracion: fechaParaOficial });
+  if (oficial.bloqueado) {
+    throw new Error("La fecha de administración no puede ser anterior a la fecha de la etiqueta de la cápsula.");
+  }
+  if (fechaCapsulaEsFutura(fechaParaOficial, hoy())) {
+    throw new Error("La fecha de administración no puede ser futura.");
+  }
+  if (!(intentoNro >= 1 && intentoNro <= 5)) {
+    throw new Error("Esta cápsula ya tuvo demasiadas correcciones de uso -- contactá soporte.");
+  }
+
+  const dosisRef = doc(actasCol);
+  const usoRef = doc(actasCol, `capsula_${capsula.id}_${intentoNro}`);
+  const payloadUso = construirPayloadUsoCapsula({
+    sedeId: datosDosis.sedeId, usuarioEmail: datosDosis.usuarioEmail, vialId: capsula.id,
+    actividadCalculada: oficial.actividadOficial,
+    // Decisión de Pablo (Etapa B2): el valor medido en el activímetro ES
+    // la actividadAdministrada de la dosis -- no hay un "medido" aparte,
+    // así que el uso copia ese MISMO valor (ya en mCi, sin conversión).
+    actividadMedida: datosDosis.actividadAdministrada, unidadActividadMedida: "mci",
+    actividadEtiqueta: capsula.actividadCalibrada, fechaEtiqueta, fechaAdministracionCapsula: fechaParaOficial, diasDiferencia: oficial.diasDiferencia,
+  });
+
+  const batch = writeBatch(db);
+  batch.set(usoRef, { ...payloadUso, tipo: "i131_extraccion", intentoNro: String(intentoNro), dosisActaId: dosisRef.id, fecha: serverTimestamp() });
+  batch.set(dosisRef, { ...datosDosis, extraccionId: usoRef.id, tipo: tipoDosis, fecha: serverTimestamp() });
+  batch.set(fichaUsadaRef(datosDosis.sedeId, datosDosis.pacienteFicha, datosDosis.fichaIntentoNro), datosFichaUsada(datosDosis, tipoDosis, dosisRef.id));
+  return batch.commit().then(() => ({ dosisId: dosisRef.id, usoId: usoRef.id }));
 }
 
 // Resultado de %Captación (espacio de cálculo, Parte B) -- vinculado por

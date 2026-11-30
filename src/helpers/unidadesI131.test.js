@@ -1,5 +1,5 @@
 import { describe, test, expect } from "vitest";
-import { mCiATextoMicroCi, microCiAMCi, volumenTotalDilucion, pareceErrorDeUnidad } from "./unidadesI131.js";
+import { mCiATextoMicroCi, microCiAMCi, volumenTotalDilucion, pareceErrorDeUnidad, fmtOficialDosUnidades } from "./unidadesI131.js";
 
 describe("mCiATextoMicroCi()", () => {
   test("0.0883 mCi -> '88.3 µCi'", () => {
@@ -55,5 +55,24 @@ describe("pareceErrorDeUnidad()", () => {
   });
   test("medida en 0 -- false", () => {
     expect(pareceErrorDeUnidad(0, 1)).toBe(false);
+  });
+});
+
+describe("fmtOficialDosUnidades() -- las DOS unidades a la vez, sin '.0' sobrante (Etapa B3)", () => {
+  test("14.15 mCi -> '14.15 mCi / 14150 µCi'", () => {
+    expect(fmtOficialDosUnidades(14.15)).toBe("14.15 mCi / 14150 µCi");
+  });
+  test("valor redondo (100 mCi) -- SIN '.0' en ninguna de las 2 unidades", () => {
+    expect(fmtOficialDosUnidades(100)).toBe("100 mCi / 100000 µCi");
+  });
+  test("valor YA redondeado por calcularCapsulaOficial (uso real) -- x1000 da un entero exacto en µCi", () => {
+    // 91.72 (redondearActividadOficial ya resolvió esto antes de llegar
+    // acá, ver capsulaI131.js) -- a diferencia de un valor crudo sin
+    // redondear, 2 decimales en mCi siempre dan un entero exacto en µCi
+    // (mover la coma 3 lugares).
+    expect(fmtOficialDosUnidades(91.72)).toBe("91.72 mCi / 91720 µCi");
+  });
+  test("0 mCi -- '0 mCi / 0 µCi', nunca '0.0'", () => {
+    expect(fmtOficialDosUnidades(0)).toBe("0 mCi / 0 µCi");
   });
 });

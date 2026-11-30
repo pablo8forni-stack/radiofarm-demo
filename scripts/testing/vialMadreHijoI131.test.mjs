@@ -9,11 +9,12 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { doc, getDoc, setDoc } from "firebase/firestore";
 import { PERSONAS, SEDE_A, db, loguearComo, prepararFixturesGlobales, cerrarConexiones, fichaDePrueba } from "./fixtures.mjs";
-import { altaStockMadre, prepararHijo, usarCapsula, anularActaTransaction, addActaI131Extraccion, addActaI131DosisBarrido } from "../../src/services/firestore/actas.js";
+import { altaStockMadre, prepararHijo, usarCapsula, anularActaTransaction, addActaI131Extraccion, addActaI131DosisBarrido, crearDosisConUsoCapsula } from "../../src/services/firestore/actas.js";
 import { construirPayloadMadreSolucion, construirPayloadMadreCapsula, construirPayloadHijo } from "../../src/helpers/vialMadreHijoI131.js";
 import { setSedeAuditando } from "../../src/services/auth.js";
 import { calcularDesglosePorVial } from "../../src/helpers/decaimientoI131.js";
 import { fmtFechaISO } from "../../src/helpers/formato.js";
+import { siguienteIntentoCapsula } from "../../src/helpers/capsulaI131.js";
 
 // isoHoy(offsetDias) -- "YYYY-MM-DD" relativo a la hora REAL del sistema al
 // correr el archivo (sin fake timers acá) -- D16 (Etapa 3b-2b) es relativo
@@ -480,4 +481,188 @@ test("anularActaTransaction de un hijo -- con TÉCNICO (no admin): rechazado (an
 
   await loguearComo(PERSONAS.admin);
   await setDoc(doc(db, "roles", PERSONAS.tecnicoA.email), { accesoTerapiaI131: false }, { merge: true });
+});
+
+// Etapa B2 (29/11, Pablo aprobó tocar firestore.rules en la ronda
+// anterior -- existsAfter/getAfter en extraccionI131Valida -- y ahora
+// aprueba el SERVICIO atómico en sí): crearDosisConUsoCapsula ejercitado
+// con el código real contra las reglas reales.
+function datosDosisBarridoBase(overrides = {}) {
+  return {
+    sedeId: SEDE_A, usuarioEmail: PERSONAS.admin.email,
+    pacienteFicha: fichaDePrueba(), fichaIntentoNro: "1", pacienteNombre: "Paciente B2", pacienteDni: "1",
+    actividadAdministrada: 98, unidadActividad: "mCi",
+    ...overrides,
+  };
+}
+
+test("crearDosisConUsoCapsula (servicio real) -- ACEPTADO con TÉCNICO con accesoTerapiaI131, dosisActaId guardado en el uso", async () => {
+  await loguearComo(PERSONAS.admin);
+  await setDoc(doc(db, "roles", PERSONAS.tecnicoA.email), { accesoTerapiaI131: true }, { merge: true });
+
+  // Cápsula creada por el propio técnico -- actaValida exige
+  // d.usuarioEmail == request.auth.token.email (mismo hallazgo real de
+  // la ronda anterior, B1).
+  await loguearComo(PERSONAS.tecnicoA);
+  try {
+    const capsulaId = await altaStockMadre(capsulaDePrueba({ usuarioEmail: PERSONAS.tecnicoA.email }));
+    const r = await crearDosisConUsoCapsula({
+      tipoDosis: "i131_dosis_barrido",
+      datosDosis: datosDosisBarridoBase({ usuarioEmail: PERSONAS.tecnicoA.email }),
+      capsula: { id: capsulaId, actividadCalibrada: 100, fechaCalibracion: new Date() },
+      intentoNro: 1, fechaParaOficial: isoHoy(0),
+    });
+    const dosisSnap = await getDoc(doc(db, "actas", r.dosisId));
+    const usoSnap = await getDoc(doc(db, "actas", r.usoId));
+    assert.ok(dosisSnap.exists());
+    assert.ok(usoSnap.exists());
+    assert.equal(usoSnap.data().usoCapsulaDe, capsulaId);
+    assert.equal(usoSnap.data().dosisActaId, r.dosisId);
+    assert.equal(dosisSnap.data().extraccionId, r.usoId);
+    assert.equal(usoSnap.data().actividadMedida, 98); // == actividadAdministrada, sin "medido" aparte (decisión de Pablo)
+  } finally {
+    await loguearComo(PERSONAS.admin);
+    await setDoc(doc(db, "roles", PERSONAS.tecnicoA.email), { accesoTerapiaI131: false }, { merge: true });
+  }
+});
+
+test("crearDosisConUsoCapsula (servicio real) -- ACEPTADO con ADMIN (con sedeAuditando)", async () => {
+  await loguearComo(PERSONAS.admin);
+  await setSedeAuditando(PERSONAS.admin.email, SEDE_A);
+  const capsulaId = await altaStockMadre(capsulaDePrueba());
+  const r = await crearDosisConUsoCapsula({
+    tipoDosis: "i131_ablativa",
+    datosDosis: { ...datosDosisBarridoBase(), lote: "B2-ADMIN-LOTE", indicacion: "Ca. de tiroides" },
+    capsula: { id: capsulaId, actividadCalibrada: 100, fechaCalibracion: new Date() },
+    intentoNro: 1, fechaParaOficial: isoHoy(0),
+  });
+  const dosisSnap = await getDoc(doc(db, "actas", r.dosisId));
+  assert.ok(dosisSnap.exists());
+  assert.equal(dosisSnap.data().tipo, "i131_ablativa");
+});
+
+test("crearDosisConUsoCapsula: intento 2 tras anular DOSIS y USO del intento 1 (en ese orden) -- ACEPTADO", async () => {
+  await loguearComo(PERSONAS.admin);
+  await setSedeAuditando(PERSONAS.admin.email, SEDE_A);
+  const capsulaId = await altaStockMadre(capsulaDePrueba());
+  const uno = await crearDosisConUsoCapsula({
+    tipoDosis: "i131_dosis_barrido", datosDosis: datosDosisBarridoBase(),
+    capsula: { id: capsulaId, actividadCalibrada: 100, fechaCalibracion: new Date() },
+    intentoNro: 1, fechaParaOficial: isoHoy(0),
+  });
+  // Orden escalonado pedido por Pablo: primero la DOSIS, después el USO
+  // (sin cascada -- 2 anulaciones independientes, Etapa B4 agrega el
+  // bloqueo D17, no una cascada).
+  await anularActaTransaction({ id: uno.dosisId, sedeId: SEDE_A, tipo: "i131_dosis_barrido" }, "Corrección de prueba", PERSONAS.admin);
+  await anularActaTransaction({ id: uno.usoId, sedeId: SEDE_A, tipo: "i131_extraccion" }, "Corrección de prueba", PERSONAS.admin);
+
+  const dos = await crearDosisConUsoCapsula({
+    tipoDosis: "i131_dosis_barrido", datosDosis: datosDosisBarridoBase(),
+    capsula: { id: capsulaId, actividadCalibrada: 100, fechaCalibracion: new Date() },
+    intentoNro: 2, fechaParaOficial: isoHoy(0),
+  });
+  const usoSnap = await getDoc(doc(db, "actas", dos.usoId));
+  assert.ok(usoSnap.exists());
+  assert.equal(usoSnap.data().intentoNro, "2");
+});
+
+test("crearDosisConUsoCapsula: choque de 2 técnicos a la MISMA cápsula -- el segundo RECHAZADO, no queda ni dosis ni ficha", async () => {
+  await loguearComo(PERSONAS.admin);
+  await setSedeAuditando(PERSONAS.admin.email, SEDE_A);
+  const capsulaId = await altaStockMadre(capsulaDePrueba());
+
+  // "Técnico 1" -- gana la carrera.
+  const uno = await crearDosisConUsoCapsula({
+    tipoDosis: "i131_dosis_barrido", datosDosis: datosDosisBarridoBase(),
+    capsula: { id: capsulaId, actividadCalibrada: 100, fechaCalibracion: new Date() },
+    intentoNro: 1, fechaParaOficial: isoHoy(0),
+  });
+  assert.ok((await getDoc(doc(db, "actas", uno.dosisId))).exists());
+
+  // "Técnico 2" -- calculó el mismo n=1 (no vio todavía el write del
+  // técnico 1) -- el batch entero se cae, create-only sobre
+  // capsula_<id>_1.
+  const datosDos = datosDosisBarridoBase();
+  await assert.rejects(
+    () => crearDosisConUsoCapsula({
+      tipoDosis: "i131_dosis_barrido", datosDosis: datosDos,
+      capsula: { id: capsulaId, actividadCalibrada: 100, fechaCalibracion: new Date() },
+      intentoNro: 1, fechaParaOficial: isoHoy(0),
+    }),
+    /permission|denied/i
+  );
+  // Ningún rastro del intento 2 -- ni ficha (mismo pacienteFicha, nunca
+  // llegó a existir el marcador).
+  const fichaSnap = await getDoc(doc(db, "fichasUsadas", `${SEDE_A}_${datosDos.pacienteFicha}_1`));
+  assert.ok(!fichaSnap.exists());
+});
+
+test("crearDosisConUsoCapsula: fecha futura -- RECHAZADA por el servicio, mensaje claro, nada se escribe", async () => {
+  await loguearComo(PERSONAS.admin);
+  await setSedeAuditando(PERSONAS.admin.email, SEDE_A);
+  const capsulaId = await altaStockMadre(capsulaDePrueba());
+  const datos = datosDosisBarridoBase();
+  await assert.rejects(
+    () => crearDosisConUsoCapsula({
+      tipoDosis: "i131_dosis_barrido", datosDosis: datos,
+      capsula: { id: capsulaId, actividadCalibrada: 100, fechaCalibracion: new Date() },
+      intentoNro: 1, fechaParaOficial: isoHoy(1), // mañana
+    }),
+    /no puede ser futura/i
+  );
+  const usoSnap = await getDoc(doc(db, "actas", `capsula_${capsulaId}_1`));
+  assert.ok(!usoSnap.exists());
+});
+
+test("crearDosisConUsoCapsula: fecha ANTERIOR a la etiqueta (D11) -- RECHAZADA, nada se escribe", async () => {
+  await loguearComo(PERSONAS.admin);
+  await setSedeAuditando(PERSONAS.admin.email, SEDE_A);
+  // Etiqueta HOY -- fechaParaOficial de ayer es anterior a la etiqueta.
+  const capsulaId = await altaStockMadre(capsulaDePrueba({ fechaCalibracion: new Date() }));
+  await assert.rejects(
+    () => crearDosisConUsoCapsula({
+      tipoDosis: "i131_dosis_barrido", datosDosis: datosDosisBarridoBase(),
+      capsula: { id: capsulaId, actividadCalibrada: 100, fechaCalibracion: new Date() },
+      intentoNro: 1, fechaParaOficial: isoHoy(-1),
+    }),
+    /no puede ser anterior/i
+  );
+  const usoSnap = await getDoc(doc(db, "actas", `capsula_${capsulaId}_1`));
+  assert.ok(!usoSnap.exists());
+});
+
+test("crearDosisConUsoCapsula: intentoNro fuera de rango (los 5 agotados) -- RECHAZADO por el servicio mismo, sin llegar a Firestore", async () => {
+  await loguearComo(PERSONAS.admin);
+  const capsulaId = await altaStockMadre(capsulaDePrueba());
+  await assert.rejects(
+    () => crearDosisConUsoCapsula({
+      tipoDosis: "i131_dosis_barrido", datosDosis: datosDosisBarridoBase(),
+      capsula: { id: capsulaId, actividadCalibrada: 100, fechaCalibracion: new Date() },
+      intentoNro: 6, fechaParaOficial: isoHoy(0),
+    }),
+    /demasiadas correcciones/i
+  );
+});
+
+// siguienteIntentoCapsula (capsulaI131.js) ejercitado contra datos reales
+// del emulador -- confirma que la función pura (ya probada en vitest con
+// fixtures a mano) da el mismo resultado que el servicio real espera.
+test("siguienteIntentoCapsula (función pura) contra datos reales: n=1 libre, n=2 tras anular el intento 1", async () => {
+  await loguearComo(PERSONAS.admin);
+  await setSedeAuditando(PERSONAS.admin.email, SEDE_A);
+  const capsulaId = await altaStockMadre(capsulaDePrueba());
+  assert.equal(siguienteIntentoCapsula(capsulaId, [], new Map()), 1);
+
+  const uno = await crearDosisConUsoCapsula({
+    tipoDosis: "i131_dosis_barrido", datosDosis: datosDosisBarridoBase(),
+    capsula: { id: capsulaId, actividadCalibrada: 100, fechaCalibracion: new Date() },
+    intentoNro: 1, fechaParaOficial: isoHoy(0),
+  });
+  const usoSnap = await getDoc(doc(db, "actas", uno.usoId));
+  const extraccionesLocal = [{ id: uno.usoId, ...usoSnap.data() }];
+  assert.equal(siguienteIntentoCapsula(capsulaId, extraccionesLocal, new Map()), null); // activo, sin anular
+
+  await anularActaTransaction({ id: uno.usoId, sedeId: SEDE_A, tipo: "i131_extraccion" }, "Corrección de prueba", PERSONAS.admin);
+  const anulacionesLocal = new Map([[uno.usoId, {}]]);
+  assert.equal(siguienteIntentoCapsula(capsulaId, extraccionesLocal, anulacionesLocal), 2);
 });

@@ -25,18 +25,20 @@ import { TEXTO_SIN_RADIOFARMACO } from "../../constants/sinRadiofarmaco.js";
 import { SITIOS_INYECCION, etiquetaSitioInyeccionDeActa } from "../../constants/sitioInyeccion.js";
 import { etiquetaTipoAnulacion } from "../../constants/tipoAnulacion.js";
 import {
-  listenActas, addActaPaciente, actasPorRango, anularActaTransaction, listenAnulacionesActas,
+  listenActas, listenActasSinLimite, addActaPaciente, actasPorRango, anularActaTransaction, listenAnulacionesActas,
   addActaI131Ablativa, addActaI131Dosis, addActaI131Barrido, addActaI131DosisBarrido,
   addActaI131Captacion, addActaI131Centellograma, addActaI131CaptacionCentellograma,
   resolverFichaIntento, obtenerUltimaFicha, listenActasMarcacionHoy, fechaFichaSiguiente, actasMarcacionPorFecha,
+  crearDosisConUsoCapsula,
 } from "../../services/firestore/actas.js";
 import { listenMibgLotes, administrarMibgTransaction, administrarLutecioTransaction } from "../../services/firestore/mibgLotes.js";
 import { useLotesDisponibles } from "../../hooks/useLotesDisponibles.js";
 import { useActasDesdeFecha } from "../../hooks/useActasDesdeFecha.js";
 import { useAhoraAlVolverVisible } from "../../hooks/useAhoraAlVolverVisible.js";
 import { aFecha, estaDecaidaExtraccion, fechaMenosMargenDias } from "../../helpers/decaimientoI131.js";
-import { mCiATextoMicroCi, pareceErrorDeUnidad } from "../../helpers/unidadesI131.js";
+import { mCiATextoMicroCi, pareceErrorDeUnidad, fmtOficialDosUnidades } from "../../helpers/unidadesI131.js";
 import { vialMadreHijoHabilitada } from "../../helpers/flags.js";
+import { estadoCapsula, calcularCapsulaOficial, fechaCapsulaEsFutura, siguienteIntentoCapsula } from "../../helpers/capsulaI131.js";
 
 const TIMEOUT_BUSQUEDA_MS = 20000;
 const MSJ_TIMEOUT_BUSQUEDA = "La consulta tardó demasiado, puede haber un problema de conexión -- intentá cerrar las otras pestañas de RadioFarm que tengas abiertas y reintentá.";
@@ -406,6 +408,14 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
   // mostrar algo legible, ver extraccionesParaVincular).
   const [extraccionVinculada, setExtraccionVinculada] = useState("");
   const [sinExtraccionVial, setSinExtraccionVial] = useState(false);
+  // "Cápsula de stock" (Etapa B3, 29/11, detrás de vialMadreHijoHabilitada())
+  // -- 3ª opción, mutuamente excluyente con extraccionVinculada/
+  // sinExtraccionVial (XOR de 3, no de 2 -- ver guardar()). vialId de la
+  // cápsula elegida, "" = ninguna. Sin respaldo/restauración como
+  // backupExtraccionVinculada de abajo -- a propósito, es una opción
+  // nueva e independiente, no vale la pena la misma mecánica de "volver
+  // a lo que había antes".
+  const [capsulaElegida, setCapsulaElegida] = useState("");
   // Respaldo de la extracción elegida antes de borrarla al tildar "cápsula
   // sellada" -- se restaura al destildar SOLO si sigue disponible (nadie la
   // vinculó a otra dosis mientras tanto). Ref, no state: no debe
@@ -450,8 +460,23 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
   // Parte A (Stock de viales), sólo para alimentar el picker "Extracción
   // relacionada" de abajo -- esta pantalla no es Gestión I-131 > Stock de
   // viales, no se edita nada acá, sólo se lee para armar el vínculo.
-  useEffect(() => { if (sedeEfectiva) return listenActas("i131_extraccion", contarCallback("i131_extraccion", setExtraccionesI131), { sedeId: sedeEfectiva }); }, [sedeEfectiva]);
-  useEffect(() => { if (sedeEfectiva) return listenActas("i131_vial", contarCallback("i131_vial", setVialesI131), { sedeId: sedeEfectiva }); }, [sedeEfectiva]);
+  // listenActasSinLimite detrás de la bandera (Etapa B2, 29/11, costo de
+  // lecturas evaluado y aprobado por Pablo en la ronda anterior -- "opción
+  // A") -- el selector nuevo "Cápsula de stock" necesita ver TODA cápsula
+  // disponible, sin importar hace cuánto se cargó (puede quedar
+  // Disponible mucho tiempo; una ventana por cantidad o por fecha la
+  // perdería). Bandera apagada: listenActas de siempre, límite 150, sin
+  // ningún cambio de comportamiento ni de costo.
+  useEffect(() => {
+    if (!sedeEfectiva) return;
+    const listen = flagOn ? listenActasSinLimite : listenActas;
+    return listen("i131_extraccion", contarCallback("i131_extraccion", setExtraccionesI131), { sedeId: sedeEfectiva });
+  }, [sedeEfectiva, flagOn]);
+  useEffect(() => {
+    if (!sedeEfectiva) return;
+    const listen = flagOn ? listenActasSinLimite : listenActas;
+    return listen("i131_vial", contarCallback("i131_vial", setVialesI131), { sedeId: sedeEfectiva });
+  }, [sedeEfectiva, flagOn]);
   // mibgLotes/mibgUsos no se mezclan en actasTodas (mibg_lote no es una
   // acta) -- alimentan tanto el lookup de "lote vinculado" al ver un
   // registro ya guardado (loteVinculadoDe más abajo) como el picker de
@@ -843,7 +868,7 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
     setReemplazaA(null);
     setMostrarIsotopo(false); setIsotopoId("tc99m"); setMedicoResponsable("");
     setTipoI131("barrido"); setActividadAdministrada(""); setIndicacion(""); setDosisVinculada(""); setMibgLoteSeleccionado(""); setLutecioLoteSeleccionado("");
-    setExtraccionVinculada(""); setSinExtraccionVial(false);
+    setExtraccionVinculada(""); setSinExtraccionVial(false); setCapsulaElegida("");
     setVerTodoElStock(false); setConfirmoSinMarcacion(false); setSinRadiofarmaco(false);
     setAtrasoDetectado(false); setModoManual(false); setFechaRealAtencion(""); setFechaRealAtencionTocada(false);
   }
@@ -996,6 +1021,34 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
       .filter((e) => !e.hijoId && !anulaciones.has(e.id) && !extraccionesYaVinculadasIds.has(e.id) && !estaDecaidaExtraccion(e, ahoraVinculaciones))
       .sort((a, b) => tsMillis(b.fecha) - tsMillis(a.fecha));
   }, [extraccionesI131, anulaciones, extraccionesYaVinculadasIds, ahoraVinculaciones]);
+  // "Cápsula de stock" (Etapa B3, 29/11) -- 3ª opción XOR, detrás de
+  // vialMadreHijoHabilitada(). forma 'capsula', sin anular, disponible
+  // (estadoCapsula -- ningún uso activo), de ESTA sede (vialesI131 ya
+  // viene filtrado por sedeEfectiva). Con la bandera apagada esta lista
+  // queda vacía a propósito (abajo, flagOn gatea todo el bloque de JSX
+  // nuevo) -- no hace falta un chequeo extra acá.
+  const capsulasDisponibles = useMemo(() => {
+    return vialesI131.filter((v) => v.forma === "capsula" && !anulaciones.has(v.id) && estadoCapsula(v.id, extraccionesI131, anulaciones) === "disponible");
+  }, [vialesI131, extraccionesI131, anulaciones]);
+  const capsulaSeleccionada = useMemo(
+    () => capsulasDisponibles.find((v) => v.id === capsulaElegida) || null,
+    [capsulasDisponibles, capsulaElegida]
+  );
+  // Fecha para el oficial (decisión de Pablo, Etapa B3): fechaRealAtencion
+  // (sólo día) si fue informada, si no HOY -- nunca al revés, y nunca
+  // obligatoria (mismo criterio que el campo general ya tiene). D11 sigue
+  // bloqueando fecha anterior a la etiqueta; fecha futura es la ÚNICA
+  // validación nueva, y SÓLO aplica habiendo cápsula elegida (ver
+  // fechaCapsulaEsFutura, capsulaI131.js).
+  const fechaParaOficialCapsula = fechaRealAtencion ? fechaRealAtencion.slice(0, 10) : hoy();
+  const oficialCapsula = capsulaSeleccionada
+    ? calcularCapsulaOficial({ actividadEtiqueta: capsulaSeleccionada.actividadCalibrada, fechaEtiqueta: fmtFechaISO(capsulaSeleccionada.fechaCalibracion), fechaAdministracion: fechaParaOficialCapsula })
+    : null;
+  const capsulaEsFutura = capsulaSeleccionada ? fechaCapsulaEsFutura(fechaParaOficialCapsula, hoy()) : false;
+  const bloqueoCapsula = !capsulaSeleccionada ? null
+    : oficialCapsula?.bloqueado ? "La fecha de administración no puede ser anterior a la fecha de la etiqueta de la cápsula."
+    : capsulaEsFutura ? "La fecha de administración no puede ser futura."
+    : null;
   function etiquetaExtraccion(e) {
     const lotes = (e.viales || []).map((p) => vialesI131PorId.get(p.vialId)?.lote || "?").join(", ");
     // Ajuste D (9/11): mismo fallback que estaDecaidaExtraccion
@@ -1017,6 +1070,7 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
       backupExtraccionVinculada.current = extraccionVinculada;
       setSinExtraccionVial(true);
       setExtraccionVinculada("");
+      setCapsulaElegida(""); // XOR de 3 -- tildar la excepción vieja descarta la cápsula de stock elegida
     } else {
       setSinExtraccionVial(false);
       const backup = backupExtraccionVinculada.current;
@@ -1094,22 +1148,42 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
         usuarioNombre: usuario.nombre, usuarioEmail: usuario.email, observacion: obs.trim(),
       };
       if (tipoI131Actual.requierePermiso && !puedeCargarDosisI131) return;
-      // XOR obligatorio: ni los dos juntos, ni ninguno -- mismo freno que
-      // el disabled de Guardar más abajo, acá también por si guardar() se
-      // llegara a invocar de otra forma en el futuro.
-      if (tipoI131Actual.requiereExtraccion && (!!extraccionVinculada === !!sinExtraccionVial)) return;
-      const vinculoExtraccion = tipoI131Actual.requiereExtraccion
+      // XOR de 3 (Etapa B3, 29/11) -- extracción real / "cápsula sellada"
+      // (legado) / cápsula de stock, exactamente UNA, nunca ninguna ni 2+.
+      // Mismo freno que el disabled de Guardar más abajo, acá también por
+      // si guardar() se llegara a invocar de otra forma en el futuro.
+      const vinculosElegidos = [!!extraccionVinculada, !!sinExtraccionVial, !!capsulaElegida].filter(Boolean).length;
+      if (tipoI131Actual.requiereExtraccion && vinculosElegidos !== 1) return;
+      // Cápsula elegida: D11/fecha futura ya bloqueados en pantalla, pero
+      // se revalidan acá también antes de llamar al servicio (nunca
+      // confiar sólo en el cliente, mismo criterio que D9/D2/D11 ya
+      // establecido) -- y el intento (1..5) se resuelve con los datos YA
+      // cargados, sin ninguna lectura nueva (mismo criterio offline-safe).
+      const intentoCapsula = capsulaSeleccionada ? siguienteIntentoCapsula(capsulaSeleccionada.id, extraccionesI131, anulaciones) : null;
+      if (capsulaSeleccionada && (bloqueoCapsula || intentoCapsula == null)) return;
+      const vinculoExtraccion = tipoI131Actual.requiereExtraccion && !capsulaSeleccionada
         ? (sinExtraccionVial ? { sinExtraccionVial: true } : { extraccionId: extraccionVinculada })
         : {};
       if (tipoI131Actual.categoria === "dosis") {
-        if (!actividadAdministrada || !lote.trim()) return;
-        tipoI131Actual.fn({ ...base, ...vinculoExtraccion, actividadAdministrada: parseFloat(actividadAdministrada) || 0, unidadActividad: "mCi", lote: lote.trim(), indicacion: indicacion.trim() })
+        if (!actividadAdministrada || (!capsulaSeleccionada && !lote.trim())) return;
+        const datosDosis = {
+          ...base, ...vinculoExtraccion, actividadAdministrada: parseFloat(actividadAdministrada) || 0, unidadActividad: "mCi",
+          lote: capsulaSeleccionada ? capsulaSeleccionada.lote : lote.trim(), indicacion: indicacion.trim(),
+        };
+        const promesa = capsulaSeleccionada
+          ? crearDosisConUsoCapsula({
+              tipoDosis: `i131_${tipoI131Actual.id}`, datosDosis,
+              capsula: { id: capsulaSeleccionada.id, actividadCalibrada: capsulaSeleccionada.actividadCalibrada, fechaCalibracion: capsulaSeleccionada.fechaCalibracion },
+              intentoNro: intentoCapsula, fechaParaOficial: fechaParaOficialCapsula,
+            })
+          : tipoI131Actual.fn(datosDosis);
+        promesa
           .then(() => { ultimaFichaGuardadaRef.current = { sedeId, numero: parseInt(fichaNormalizada, 10) }; })
           .catch((e) => onToast(mensajeErrorGuardado(e, "No se pudo guardar el registro"), "error", 12000));
         onToast(`${tipoI131Actual.label} registrada — consultala en la pestaña Gestión I-131`);
       } else if (tipoI131Actual.categoria === "diagnostico") {
         if (!actividadAdministrada) return;
-        tipoI131Actual.fn({
+        const datosDosis = {
           ...base, ...vinculoExtraccion, actividadAdministrada: parseFloat(actividadAdministrada) || 0,
           // unidadMci (sólo Dosis de barrido corporal): mCi, no µCi -- ver
           // nota en TIPOS_I131.
@@ -1119,7 +1193,15 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
           // cargado de un tipo diagnóstico anterior en la misma sesión del
           // form -- no tiene sentido vincular una dosis a este tipo.
           dosisActaId: tipoI131Actual.sinVinculoDosis ? null : (dosisVinculada || null),
-        })
+        };
+        const promesa = capsulaSeleccionada
+          ? crearDosisConUsoCapsula({
+              tipoDosis: `i131_${tipoI131Actual.id}`, datosDosis,
+              capsula: { id: capsulaSeleccionada.id, actividadCalibrada: capsulaSeleccionada.actividadCalibrada, fechaCalibracion: capsulaSeleccionada.fechaCalibracion },
+              intentoNro: intentoCapsula, fechaParaOficial: fechaParaOficialCapsula,
+            })
+          : tipoI131Actual.fn(datosDosis);
+        promesa
           .then(() => { ultimaFichaGuardadaRef.current = { sedeId, numero: parseInt(fichaNormalizada, 10) }; })
           .catch((e) => onToast(mensajeErrorGuardado(e, "No se pudo guardar el registro"), "error", 12000));
         onToast(`${tipoI131Actual.label} registrado — consultalo en la pestaña Gestión I-131`);
@@ -2027,7 +2109,11 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
             {esI131 && tipoI131Actual.categoria === "dosis" && (
               <>
                 <Input label="Actividad administrada (mCi)" type="number" min={0} step={0.1} value={actividadAdministrada} onChange={(e) => setActividadAdministrada(e.target.value)} placeholder={tipoI131 === "ablativa" ? "100" : "10"} />
-                <Input label="Lote / cápsula" value={lote} onChange={(e) => setLote(e.target.value)} placeholder="Ej: I131-2026-014" />
+                {/* Autocompletado de SOLO LECTURA con la cápsula elegida
+                    (Etapa B3, decisión de Pablo) -- el lote de una cápsula
+                    de stock ya se conoce (Stock de viales), no tiene
+                    sentido volver a tipearlo a mano. */}
+                <Input label="Lote / cápsula" value={capsulaSeleccionada ? capsulaSeleccionada.lote : lote} disabled={!!capsulaSeleccionada} onChange={(e) => setLote(e.target.value)} placeholder="Ej: I131-2026-014" />
                 <Input label="Indicación / diagnóstico (opcional)" value={indicacion} onChange={(e) => setIndicacion(e.target.value)} placeholder="Ej: Ca. diferenciado de tiroides" />
               </>
             )}
@@ -2067,11 +2153,19 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
               <div className="sm:col-span-2 flex flex-col gap-2">
                 <Sel
                   label="Extracción relacionada" value={extraccionVinculada}
+                  // disabled SOLO con el checkbox (29/11, Etapa B3,
+                  // corrección) -- NUNCA por capsulaElegida: si ese otro
+                  // <Sel> deshabilitara ÉSTE, y éste a su vez quedara
+                  // deshabilitado por tener un valor, ninguno de los 2
+                  // podría volver a elegirse directo (callejón sin
+                  // salida, hallado escribiendo el test de XOR cruzado) --
+                  // el checkbox SÍ puede deshabilitar los 2 porque siempre
+                  // tiene su propia forma de destildarse.
                   disabled={sinExtraccionVial}
                   onChange={(e) => {
                     const id = e.target.value;
                     setExtraccionVinculada(id);
-                    if (id) setSinExtraccionVial(false);
+                    if (id) { setSinExtraccionVial(false); setCapsulaElegida(""); }
                     // D13 (29/11, Etapa 3b-2b): sugerir el valor OFICIAL de
                     // un uso de cápsula (actividadCalculada) -- SOLO en
                     // este momento (elegir la extracción), nunca en un
@@ -2109,6 +2203,54 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
                     </div>
                   );
                 })()}
+                {/* "Cápsula de stock" (Etapa B3, 29/11) -- 3ª opción XOR,
+                    SOLO detrás de la bandera: bandera apagada, este
+                    bloque entero no existe, idéntico a antes de esta
+                    etapa. */}
+                {flagOn && (
+                  <>
+                    <Sel
+                      label="Cápsula de stock" value={capsulaElegida}
+                      disabled={sinExtraccionVial} // SOLO el checkbox -- ver comentario en "Extracción relacionada"
+                      onChange={(e) => {
+                        const id = e.target.value;
+                        setCapsulaElegida(id);
+                        if (id) { setExtraccionVinculada(""); setSinExtraccionVial(false); }
+                        // D13 -- mismo criterio que arriba: sugiere el
+                        // oficial SOLO al elegir, SOLO si el campo está
+                        // vacío, nunca pisa lo ya tipeado.
+                        if (id && !actividadAdministrada) {
+                          const cap = capsulasDisponibles.find((v) => v.id === id);
+                          if (cap) {
+                            const oficial = calcularCapsulaOficial({ actividadEtiqueta: cap.actividadCalibrada, fechaEtiqueta: fmtFechaISO(cap.fechaCalibracion), fechaAdministracion: fechaParaOficialCapsula });
+                            if (!oficial.bloqueado) setActividadAdministrada(String(oficial.actividadOficial));
+                          }
+                        }
+                      }}
+                    >
+                      <option value="">Seleccionar...</option>
+                      {capsulasDisponibles.map((v) => (
+                        <option key={v.id} value={v.id}>{v.lote} · etiqueta {v.actividadCalibrada} mCi, {fmtTs(v.fechaCalibracion)}</option>
+                      ))}
+                    </Sel>
+                    {capsulaSeleccionada && !bloqueoCapsula && oficialCapsula && (
+                      <div className="text-sm text-blue-700 bg-blue-50 border border-blue-100 rounded-lg px-3 py-2">
+                        Valor oficial: <span className="font-bold">{fmtOficialDosUnidades(oficialCapsula.actividadOficial)}</span> ({oficialCapsula.diasDiferencia} día{oficialCapsula.diasDiferencia !== 1 ? "s" : ""} de diferencia con la etiqueta{oficialCapsula.corregida ? " -- ±1 día de ambigüedad implica hasta ~8,3% de error relativo" : ""}).
+                      </div>
+                    )}
+                    {capsulaSeleccionada && bloqueoCapsula && (
+                      <div className="text-sm text-red-600 font-semibold bg-red-50 border border-red-200 rounded-lg px-3 py-2">{bloqueoCapsula}</div>
+                    )}
+                    {capsulaSeleccionada && !bloqueoCapsula && oficialCapsula && actividadAdministrada && Math.abs((parseFloat(actividadAdministrada) || 0) - oficialCapsula.actividadOficial) > oficialCapsula.actividadOficial * 0.15 && (
+                      <div className="text-sm text-amber-700 font-semibold bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                        La actividad administrada difiere del valor oficial de la cápsula en más de un 15% ({fmtOficialDosUnidades(parseFloat(actividadAdministrada) || 0)} administrado vs. {fmtOficialDosUnidades(oficialCapsula.actividadOficial)} oficial). Se guarda igual, sin ocultar la diferencia.
+                        {pareceErrorDeUnidad(parseFloat(actividadAdministrada) || 0, oficialCapsula.actividadOficial) && (
+                          <div className="mt-1">Parece un error de unidad: revisá si el valor está en µCi o mCi.</div>
+                        )}
+                      </div>
+                    )}
+                  </>
+                )}
                 <CasilleroExcepcion
                   className="mt-1 pt-3 border-t border-gray-200"
                   inputClassName="w-4 h-4 accent-blue-600 mt-0.5"
@@ -2296,10 +2438,14 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
               (esI131
                 ? ((tipoI131Actual.requierePermiso && !puedeCargarDosisI131) ||
                    (tipoI131Actual.categoria !== "barrido" && !actividadAdministrada) ||
-                   (tipoI131Actual.categoria === "dosis" && !lote.trim()) ||
+                   (tipoI131Actual.categoria === "dosis" && !capsulaSeleccionada && !lote.trim()) ||
                    (tipoI131Actual.categoria === "mibg" && (mibg.cargando || !mibgLoteSeleccionado)) ||
-                   // XOR obligatorio: ni los dos, ni ninguno.
-                   (tipoI131Actual.requiereExtraccion && (!!extraccionVinculada === !!sinExtraccionVial)))
+                   // XOR de 3 (Etapa B3): exactamente una de las 3 opciones.
+                   (tipoI131Actual.requiereExtraccion && [!!extraccionVinculada, !!sinExtraccionVial, !!capsulaElegida].filter(Boolean).length !== 1) ||
+                   // Cápsula elegida -- D11/fecha futura bloquean, y los 5
+                   // intentos agotados (o un uso activo sin anular, caso
+                   // defensivo) tampoco dejan guardar.
+                   (!!capsulaSeleccionada && (!!bloqueoCapsula || siguienteIntentoCapsula(capsulaSeleccionada.id, extraccionesI131, anulaciones) == null)))
                 : esLutecio
                   ? (lutecio.cargando || !medicoResponsable.trim() || !lutecioLoteSeleccionado || !actividadAdministrada)
                   : (!mci || !estudio || (estudio === "Otro" && !estudioOtro.trim()) ||
