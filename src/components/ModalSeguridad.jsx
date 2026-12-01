@@ -36,10 +36,20 @@ export function ModalSeguridad({ open, usuario, onClose, onToast }) {
     if (!/^\d{4,}$/.test(pinNuevo)) { onToast("El PIN nuevo debe tener al menos 4 dígitos", "error"); return; }
     if (pinNuevo !== pinConfirmar) { onToast("Los PIN nuevos no coinciden", "error"); return; }
     setGuardando(true);
-    await guardarPin(usuario.email, pinNuevo);
-    setGuardando(false);
-    limpiar();
-    onToast("PIN actualizado");
+    // try/finally (30/11, hallazgo real -- sin esto, un rechazo de
+    // guardarPin dejaba guardando en true para siempre, bloqueando el
+    // botón "Cambiar PIN" hasta recargar la página: este modal nunca se
+    // desmonta, ver App.jsx). Sin catch a propósito -- no agrega ningún
+    // aviso nuevo al usuario, el error sigue sin manejarse igual que antes
+    // (pendiente aparte, no resuelto acá: hoy no hay ningún aviso visible
+    // si guardarPin falla).
+    try {
+      await guardarPin(usuario.email, pinNuevo);
+      limpiar();
+      onToast("PIN actualizado");
+    } finally {
+      setGuardando(false);
+    }
   }
 
   async function toggleBiometria() {
