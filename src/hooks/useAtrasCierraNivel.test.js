@@ -1,0 +1,364 @@
+// useAtrasCierraNivel -- mecanismo central del fix del botón atrás (Android,
+// PWA standalone sin router ni entradas de historial propias, investigación
+// de lectura previa). Acá se prueba el hook AISLADO, sin ningún consumidor
+// real todavía (Modal.jsx/VialDetalle/formularios inline llegan en etapas
+// siguientes del plan aprobado por Pablo) -- Commit 1 del plan.
+//
+// 2 cosas de jsdom/History API confirmadas con un spike manual en esta misma
+// sesión, nunca asumidas:
+// 1. back()/go() son ASÍNCRONOS -- disparan su popstate en un tick
+//    posterior, nunca en el mismo tick de la llamada. Cada test que dispara
+//    un atrás (real o programático) espera explícitamente a que el/los
+//    popstate(s) correspondientes ya hayan corrido.
+// 2. history.length NUNCA se achica con back()/go() -- sólo crece con
+//    pushState (o se queda igual con replaceState). La señal correcta de
+//    "¿volvimos a la posición de antes?" es history.state, no .length
+//    -- .length sólo sirve para confirmar "¿se agregó una entrada de más
+//    (un pushState redundante)?", nunca para "¿se cerró el nivel?".
+import { StrictMode, createElement } from "react";
+import { describe, test, expect, afterEach, beforeEach, vi } from "vitest";
+import { renderHook, cleanup } from "@testing-library/react";
+import { useAtrasCierraNivel, marcarAppBloqueada, __resetParaTests } from "./useAtrasCierraNivel.js";
+
+function esperarPopstates(n = 1) {
+  return new Promise((resolve) => {
+    let c = 0;
+    function h() {
+      c++;
+      if (c >= n) {
+        window.removeEventListener("popstate", h);
+        resolve();
+      }
+    }
+    window.addEventListener("popstate", h);
+  });
+}
+
+beforeEach(() => {
+  __resetParaTests();
+  // pushState (NUNCA replaceState) a propósito: un ciclo abrir+cerrar normal
+  // deja al navegador POSICIONADO una entrada atrás de la que se llegó a
+  // pushear -- back() mueve el puntero, nunca acorta el array (punto 2 de
+  // arriba) -- queda una entrada "adelante" colgada. replaceState NUNCA la
+  // trunca (sólo reemplaza la entrada actual in-place); pushState sí (por
+  // spec: al no estar el puntero al final del array, descarta todo lo que
+  // había más adelante antes de agregar la nueva). Sin este pushState, el
+  // próximo pushState de UN TEST POSTERIOR trunca esa entrada colgada Y
+  // agrega la suya en el mismo movimiento -- .length no cambia, y el test
+  // que esperaba verlo crecer en 1 falla con un número que no tiene
+  // relación con lo que ese test hizo (hallazgo real de esta sesión, no
+  // hipotético -- así se encontró el bug).
+  history.pushState(null, "", location.href);
+});
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
+
+describe("useAtrasCierraNivel -- apertura/cierre normal", () => {
+  test("abrir empuja exactamente 1 entrada de historial", async () => {
+    const largoInicial = history.length;
+    const { unmount } = renderHook(() => useAtrasCierraNivel(true, () => {}));
+    expect(history.length).toBe(largoInicial + 1);
+
+    const esperar = esperarPopstates(1);
+    unmount();
+    await esperar;
+  });
+
+  test("doble 'abrir' sin cerrar en el medio (misma instancia, abierto sigue true) no empuja una 2ª entrada", async () => {
+    const largoInicial = history.length;
+    const { rerender, unmount } = renderHook(({ abierto }) => useAtrasCierraNivel(abierto, () => {}), {
+      initialProps: { abierto: true },
+    });
+    rerender({ abierto: true });
+    rerender({ abierto: true });
+    expect(history.length).toBe(largoInicial + 1);
+
+    const esperar = esperarPopstates(1);
+    unmount();
+    await esperar;
+  });
+
+  test("cierre normal de un nivel único (sin popstate): cero entradas de más, vuelve a la posición de antes", async () => {
+    const estadoPrevio = history.state;
+    const largoInicial = history.length;
+    const cerrar = vi.fn();
+    const { rerender } = renderHook(({ abierto }) => useAtrasCierraNivel(abierto, cerrar), {
+      initialProps: { abierto: true },
+    });
+    expect(history.length).toBe(largoInicial + 1);
+    expect(history.state).not.toEqual(estadoPrevio);
+
+    const esperar = esperarPopstates(1); // el history.back() interno del cleanup
+    rerender({ abierto: false });
+    await esperar;
+
+    expect(cerrar).not.toHaveBeenCalled();
+    // back() NUNCA achica .length (confirmado con spike) -- sigue en +1;
+    // la señal de "cerró bien" es la posición (state), no el tamaño.
+    expect(history.length).toBe(largoInicial + 1);
+    expect(history.state).toEqual(estadoPrevio);
+  });
+
+  test("cierre normal dos veces seguidas rápido (abrir/cerrar/abrir/cerrar): sin cierres de más, vuelve a la posición de antes cada vez", async () => {
+    const estadoPrevio = history.state;
+    const largoInicial = history.length;
+    const cerrar = vi.fn();
+    const { rerender } = renderHook(({ abierto }) => useAtrasCierraNivel(abierto, cerrar), {
+      initialProps: { abierto: false },
+    });
+
+    let esperar = esperarPopstates(1);
+    rerender({ abierto: true });
+    rerender({ abierto: false }); // dispara el cleanup -> history.back() (1er popstate en camino)
+    await esperar;
+    expect(history.state).toEqual(estadoPrevio);
+
+    esperar = esperarPopstates(1);
+    rerender({ abierto: true });
+    rerender({ abierto: false }); // 2do ciclo completo
+    await esperar;
+
+    expect(cerrar).not.toHaveBeenCalled();
+    expect(history.state).toEqual(estadoPrevio);
+    // largoInicial + 1, NO +2 -- hallazgo real de esta sesión (no supuesto):
+    // el back() del 1er ciclo deja el puntero una posición ANTES del final
+    // (la entrada que se pusheó sigue viva, como "adelante" -- back() nunca
+    // la borra). El pushState del 2do ciclo, al no estar el puntero al
+    // final, TRUNCA esa entrada colgada y agrega la suya en el mismo
+    // movimiento -- .length no crece una 2ª vez. Mismo mecanismo exacto
+    // que corrige el beforeEach de este archivo, ahora confirmado también
+    // dentro de un ciclo real abrir/cerrar/abrir/cerrar.
+    expect(history.length).toBe(largoInicial + 1);
+  });
+
+  test("desmontar con el nivel todavía abierto (ej. cambio de pestaña con un modal abierto): no cierra niveles ajenos, vuelve a la posición correcta", async () => {
+    const estadoPrevio = history.state;
+    const cerrarPropio = vi.fn();
+    const cerrarAjeno = vi.fn();
+    // Nivel ajeno, abierto ANTES y que se queda abierto todo el test --
+    // si el desmontaje del propio rompiera la pila, este sería el primer
+    // afectado (quedaría como tope por error).
+    const { unmount: unmountAjeno } = renderHook(() => useAtrasCierraNivel(true, cerrarAjeno));
+    const estadoConSoloAjeno = history.state;
+    const { unmount } = renderHook(() => useAtrasCierraNivel(true, cerrarPropio));
+    expect(history.state).not.toEqual(estadoConSoloAjeno);
+
+    let esperar = esperarPopstates(1); // history.back() del cleanup de unmount
+    unmount();
+    await esperar;
+
+    expect(cerrarPropio).not.toHaveBeenCalled();
+    expect(cerrarAjeno).not.toHaveBeenCalled();
+    // Al desmontar sólo el propio, la posición vuelve a la del nivel ajeno
+    // (el que sigue abierto debajo) -- NUNCA salta directo a estadoPrevio.
+    expect(history.state).toEqual(estadoConSoloAjeno);
+
+    esperar = esperarPopstates(1);
+    unmountAjeno();
+    await esperar;
+    expect(history.state).toEqual(estadoPrevio);
+  });
+
+  // StrictMode (sólo en desarrollo/tests -- React desactiva el doble
+  // montaje-desmontaje-montaje de efectos en un build de producción real,
+  // ver vite.config.js/main.jsx -- esto prueba el caso más exigente posible
+  // de todos modos, por si algún día se corre `npm run dev` con la bandera
+  // prendida). React monta, desmonta y vuelve a montar el efecto
+  // SINCRÓNICAMENTE antes de que el componente llegue a pintarse -- si el
+  // cleanup no deshiciera EXACTAMENTE lo que hizo el setup, quedaría una
+  // entrada de historial de más o un nivel duplicado en la pila.
+  test("envuelto en StrictMode (montar/desmontar/remontar): sin niveles duplicados en la pila ni cierres de más", async () => {
+    const estadoPrevio = history.state;
+    const largoInicial = history.length;
+    const cerrar = vi.fn();
+    // createElement en vez de JSX -- este archivo es .test.js (sin JSX),
+    // mismo criterio que el resto de los hooks puros de este repo.
+    //
+    // Confirmado con un spy sobre history.pushState (no asumido): en este
+    // entorno (vitest + jsdom + renderHook de @testing-library/react),
+    // StrictMode NO duplica el efecto -- pushState se llama exactamente 1
+    // vez, no 2. No es necesariamente igual en `npm run dev` (Vite real,
+    // otro runtime) -- si alguna vez se viera doble ahí, este mismo test
+    // ya cubre que el resultado NETO (historial, cierres) tiene que seguir
+    // siendo el de una sola apertura, sin importar cuántas veces React
+    // decida invocar el efecto de más.
+    const { unmount } = renderHook(() => useAtrasCierraNivel(true, cerrar), {
+      wrapper: ({ children }) => createElement(StrictMode, null, children),
+    });
+    expect(history.length).toBe(largoInicial + 1);
+
+    // Un solo atrás tiene que cerrar el nivel UNA sola vez -- si hubiera
+    // quedado un nivel duplicado en la pila (StrictMode dejó 2 entradas en
+    // vez de 1), un segundo atrás encontraría algo más para cerrar y
+    // cerrar() se llamaría 2 veces en vez de 1.
+    let esperar = esperarPopstates(1);
+    history.back();
+    await esperar;
+    expect(cerrar).toHaveBeenCalledTimes(1);
+
+    esperar = esperarPopstates(1);
+    history.back(); // si quedó un 2º nivel fantasma, este atrás lo encontraría
+    await esperar;
+    expect(cerrar).toHaveBeenCalledTimes(1); // sigue en 1 -- no había nada más que cerrar
+    expect(history.state).toEqual(estadoPrevio);
+
+    unmount();
+  });
+});
+
+describe("useAtrasCierraNivel -- atrás real (popstate) cierra el nivel correcto", () => {
+  test("popstate con bloqueado=false: cerrar() se llama exactamente 1 vez", async () => {
+    const cerrar = vi.fn();
+    renderHook(() => useAtrasCierraNivel(true, cerrar));
+
+    const esperar = esperarPopstates(1);
+    history.back(); // simula el atrás físico de Android
+    await esperar;
+
+    expect(cerrar).toHaveBeenCalledTimes(1);
+  });
+
+  test("Modal apilado sobre VialDetalle: 1er atrás cierra SOLO el de arriba; VialDetalle sigue abierto", async () => {
+    const cerrarVialDetalle = vi.fn();
+    const cerrarModal = vi.fn();
+    renderHook(() => useAtrasCierraNivel(true, cerrarVialDetalle)); // nivel de abajo, nace primero
+    renderHook(() => useAtrasCierraNivel(true, cerrarModal)); // nivel de arriba, apilado encima
+
+    let esperar = esperarPopstates(1);
+    history.back();
+    await esperar;
+    expect(cerrarModal).toHaveBeenCalledTimes(1);
+    expect(cerrarVialDetalle).not.toHaveBeenCalled();
+
+    esperar = esperarPopstates(1);
+    history.back(); // 2do atrás -- ahora sí le toca a VialDetalle
+    await esperar;
+    expect(cerrarVialDetalle).toHaveBeenCalledTimes(1);
+  });
+
+  // Ajuste obligatorio de Pablo (30/11): history.back() es asíncrono y
+  // dispara su propio popstate -- sin el contador de "popstates
+  // programáticos a ignorar", cerrar con la X este modal apilado (saca el
+  // modal de la pila, llama a history.back()) haría que el popstate
+  // RESULTANTE (que llega después, con VialDetalle ya de tope) cerrara
+  // VialDetalle por error. Este es el test que prueba exactamente eso.
+  test("cerrar CON LA X un modal apilado sobre VialDetalle deja VialDetalle abierto y la pila con 1 nivel", async () => {
+    const cerrarVialDetalle = vi.fn();
+    const cerrarModal = vi.fn();
+    renderHook(() => useAtrasCierraNivel(true, cerrarVialDetalle));
+    const { rerender } = renderHook(({ abierto }) => useAtrasCierraNivel(abierto, cerrarModal), {
+      initialProps: { abierto: true },
+    });
+
+    // Cierre por la X (NO por atrás) -- el consumidor real ya llamó a su
+    // propio onClose antes de este rerender; acá sólo se simula el cambio
+    // de prop que eso produce.
+    const esperarCierreX = esperarPopstates(1); // history.back() interno del cleanup
+    rerender({ abierto: false });
+    await esperarCierreX;
+
+    expect(cerrarModal).not.toHaveBeenCalled(); // la X ya lo cerró por su cuenta, este hook no debe volver a llamarlo
+    expect(cerrarVialDetalle).not.toHaveBeenCalled(); // el bug que Pablo marcó: NO debe cerrarse por error
+
+    // Confirmación de comportamiento (no inspecciona la pila directo):
+    // si VialDetalle quedó como único nivel activo, un atrás AHORA tiene
+    // que cerrarlo a él.
+    const esperarAtras = esperarPopstates(1);
+    history.back();
+    await esperarAtras;
+    expect(cerrarVialDetalle).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("useAtrasCierraNivel -- bloqueo durante guardado", () => {
+  test("popstate con bloqueado=true no cierra, restaura la profundidad, y el popstate programático de esa restauración no se interpreta como un atrás nuevo", async () => {
+    const cerrar = vi.fn();
+    const largoInicial = history.length;
+    const { rerender } = renderHook(({ bloqueado }) => useAtrasCierraNivel(true, cerrar, bloqueado), {
+      initialProps: { bloqueado: true },
+    });
+    const estadoAbierto = history.state;
+    expect(history.length).toBe(largoInicial + 1);
+
+    // 2 popstates en la cadena: el del atrás real del usuario, y el del
+    // history.go(1) que lo restaura -- el 2do tiene que ser absorbido por
+    // el contador de "programáticos a ignorar", nunca cerrar nada ni
+    // contarse como un atrás legítimo aparte.
+    const esperar = esperarPopstates(2);
+    history.back();
+    await esperar;
+
+    expect(cerrar).not.toHaveBeenCalled();
+    expect(history.length).toBe(largoInicial + 1); // sin crecer -- go(1), no un 2º pushState
+    expect(history.state).toEqual(estadoAbierto); // quedamos EXACTAMENTE donde estábamos, como si el atrás nunca hubiera pasado
+
+    // Una vez destrabado (bloqueado=false), un atrás normal sí cierra.
+    rerender({ bloqueado: false });
+    const esperarCierre = esperarPopstates(1);
+    history.back();
+    await esperarCierre;
+    expect(cerrar).toHaveBeenCalledTimes(1);
+  });
+
+  test("3 intentos de atrás bloqueados seguidos no hacen crecer el historial (history.go, no pushState, en cada restauración)", async () => {
+    const cerrar = vi.fn();
+    const largoInicial = history.length;
+    const { unmount } = renderHook(() => useAtrasCierraNivel(true, cerrar, true));
+    const estadoAbierto = history.state;
+    expect(history.length).toBe(largoInicial + 1);
+
+    for (let i = 0; i < 3; i++) {
+      const esperar = esperarPopstates(2);
+      history.back();
+      await esperar;
+    }
+    expect(cerrar).not.toHaveBeenCalled();
+    expect(history.length).toBe(largoInicial + 1);
+    expect(history.state).toEqual(estadoAbierto);
+
+    // Drenado explícito -- el nivel sigue "bloqueado y abierto" al terminar
+    // el for; el cleanup de desmontaje consume su entrada sin importar el
+    // valor de bloqueado (sólo el handler de popstate lo consulta).
+    const esperarCierre = esperarPopstates(1);
+    unmount();
+    await esperarCierre;
+  });
+});
+
+describe("useAtrasCierraNivel -- bloqueo global por PIN (marcarAppBloqueada)", () => {
+  test("con la app bloqueada, un atrás no cierra ningún nivel aunque ese nivel no esté bloqueado por guardado", async () => {
+    const cerrar = vi.fn();
+    marcarAppBloqueada(true);
+    renderHook(() => useAtrasCierraNivel(true, cerrar, false));
+    const estadoAbierto = history.state;
+
+    const esperar = esperarPopstates(2); // atrás real + go(1) de restauración
+    history.back();
+    await esperar;
+
+    expect(cerrar).not.toHaveBeenCalled();
+    expect(history.state).toEqual(estadoAbierto);
+
+    marcarAppBloqueada(false);
+    const esperarCierre = esperarPopstates(1);
+    history.back();
+    await esperarCierre;
+    expect(cerrar).toHaveBeenCalledTimes(1);
+  });
+
+  test("con la app bloqueada y NINGÚN nivel abierto, un atrás no revienta (no hay tope de pila) y el atrás real del navegador sigue pasando", async () => {
+    marcarAppBloqueada(true);
+    // Sin ningún useAtrasCierraNivel montado -- la pila está vacía. El
+    // handler global corta en el primer `if (pila.length === 0) return`,
+    // sin restaurar nada -- el atrás real del navegador (no interceptado
+    // por nadie) debe completarse normalmente.
+    const estadoPrevio = history.state;
+    history.pushState({ marcaDePrueba: true }, "", location.href);
+    const esperar = esperarPopstates(1);
+    history.back();
+    await esperar;
+    expect(history.state).toEqual(estadoPrevio);
+  });
+});
