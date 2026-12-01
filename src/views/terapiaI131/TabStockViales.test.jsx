@@ -3,13 +3,33 @@
 // decaimiento en sí (umbral, margen de ventana) ya está probada a fondo en
 // decaimientoI131.test.js -- acá sólo se prueba que el componente la usa
 // bien (qué se ve, qué queda plegado, qué sigue accesible).
-import { describe, test, expect, vi, afterEach } from "vitest";
+import { describe, test, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, cleanup, waitFor, fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { TabStockViales } from "./TabStockViales.jsx";
+import { __popstatesPendientesParaTests, __pilaLongitudParaTests } from "../../hooks/useAtrasCierraNivel.js";
 
-afterEach(() => {
+// Botón atrás de Android (Commit 4a, 1/12) -- TabStockViales.jsx ahora usa
+// useAtrasCierraNivel directamente (los 3 formularios inline), así que
+// cualquier test de este archivo que deje uno abierto al terminar queda con
+// un history.back() asíncrono pendiente en el cleanup implícito de
+// render() -- mismo hallazgo real ya documentado en Modal.test.jsx/
+// ModalAnularActa.test.jsx/VialDetalle.test.jsx. pushState previo (mismo
+// motivo que esos archivos): mantiene el puntero del navegador al final del
+// array para que un back() colgado de un test no trunque el pushState del
+// siguiente.
+beforeEach(() => {
+  history.pushState(null, "", location.href);
+});
+
+afterEach(async () => {
+  const antes = __popstatesPendientesParaTests();
   cleanup();
+  // El crédito de un cierre agrupado se registra en un microtask diferido
+  // (Etapa 3b) -- sin este await, "pendientes" saldría 0 por error.
+  await Promise.resolve();
+  const pendientes = __popstatesPendientesParaTests() - antes;
+  if (pendientes > 0) await esperarPopstates(pendientes);
   vi.restoreAllMocks();
   ENTREGAR_ANULACIONES = true;
   FALLAR_ANULACIONES = false;
@@ -25,6 +45,21 @@ afterEach(() => {
   extraccionesParaTest = [];
   anulacionesParaTest = [];
 });
+
+function esperarPopstates(n = 1) {
+  if (n === 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    let c = 0;
+    function h() {
+      c++;
+      if (c >= n) {
+        window.removeEventListener("popstate", h);
+        resolve();
+      }
+    }
+    window.addEventListener("popstate", h);
+  });
+}
 
 function listenerCon(cb, datos = []) {
   cb(datos);
@@ -827,5 +862,215 @@ describe("TabStockViales -- Preparar stock hijo: fecha/hora de preparación (29/
     fireEvent.change(labelInput("Fecha y hora de preparación"), { target: { value: fmtDT(new Date(Date.now() - DIA_MS)) } });
     expect(await screen.findByText(/anterior a hoy/)).toBeTruthy();
     expect(screen.getByText("Guardar stock hijo").disabled).toBe(true);
+  });
+});
+
+// Botón atrás de Android (plan aprobado por Pablo, 30/11, Commit 4a) -- los
+// 3 formularios inline de esta pantalla (mostrarFormVial/Madre/Hijo) como
+// niveles propios de useAtrasCierraNivel. En los 3, el callback cableado es
+// EXACTAMENTE el mismo que ya usan la X y "Cancelar" visibles (sólo
+// setMostrarFormX(false), ver TabStockViales.jsx) -- el mecanismo en sí ya
+// está probado a fondo en useAtrasCierraNivel.test.js/Modal.test.jsx; esto
+// prueba el cableado real de ESTA pantalla y sus interacciones propias
+// (2 formularios a la vez, convivencia con VialDetalle/ModalAnularActa,
+// bandera apagada/prendida).
+function madreDeTest(overrides = {}) {
+  return vial({ id: "m1", lote: "MADRE-1", forma: "solucion", volumenInicial: 10, actividadCalibrada: 1000, fechaCalibracion: AHORA, ...overrides });
+}
+
+describe("TabStockViales -- botón atrás de Android (Commit 4a)", () => {
+  test("form 'Nuevo vial' (bandera apagada): un atrás lo cierra, igual que Cancelar", async () => {
+    const user = userEvent.setup();
+    render(<TabStockViales catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} />);
+    await user.click(await screen.findByText("+ Nuevo vial"));
+    expect(await screen.findByText("Nuevo vial de I-131")).toBeTruthy();
+
+    const esperar = esperarPopstates(1);
+    history.back();
+    await esperar;
+
+    expect(screen.queryByText("Nuevo vial de I-131")).toBeNull();
+    expect(await screen.findByText("+ Nuevo vial")).toBeTruthy(); // volvió a la lista
+  });
+
+  test("form 'Nuevo stock madre' (bandera prendida): un atrás lo cierra, igual que Cancelar", async () => {
+    FLAG_MADRE_HIJO = true;
+    const user = userEvent.setup();
+    render(<TabStockViales catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} />);
+    await user.click(await screen.findByText("+ Nuevo stock madre"));
+    expect(await screen.findByText("Nuevo stock madre de I-131")).toBeTruthy();
+
+    const esperar = esperarPopstates(1);
+    history.back();
+    await esperar;
+
+    expect(screen.queryByText("Nuevo stock madre de I-131")).toBeNull();
+  });
+
+  test("form 'Preparar stock hijo' (bandera prendida): un atrás lo cierra, igual que Cancelar", async () => {
+    FLAG_MADRE_HIJO = true;
+    vialesParaTest = [madreDeTest()];
+    const user = userEvent.setup();
+    render(<TabStockViales catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} />);
+    await user.click(await screen.findByText("Preparar stock hijo"));
+    expect(await screen.findByText("Preparar stock hijo de I-131")).toBeTruthy();
+
+    const esperar = esperarPopstates(1);
+    history.back();
+    await esperar;
+
+    expect(screen.queryByText("Preparar stock hijo de I-131")).toBeNull();
+  });
+
+  // Representativo de los 3 (el mecanismo bloqueado/desbloqueado en sí ya
+  // está probado a fondo en useAtrasCierraNivel.test.js/Modal.test.jsx) --
+  // confirma que ESTE consumidor está realmente cableado con guardandoVial,
+  // no sólo que compila.
+  test("con guardandoVial=true (addActaI131Vial todavía en vuelo) un atrás no cierra el form; al terminar, se cierra solo (éxito)", async () => {
+    const mod = await import("../../services/firestore/actas.js");
+    let resolverGuardar;
+    mod.addActaI131Vial.mockImplementation(() => new Promise((r) => { resolverGuardar = r; }));
+    const user = userEvent.setup();
+    render(<TabStockViales catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} />);
+    await user.click(await screen.findByText("+ Nuevo vial"));
+    await user.type(labelInput("Lote (como viene del proveedor)"), "22/24");
+    await user.type(labelInput("Fecha y hora de calibración"), "2026-11-25T10:00");
+    await user.type(labelInput("Actividad calibrada (mCi)"), "10");
+    await user.type(labelInput("Volumen extraído del vial original (mL)"), "0.61");
+    await user.type(labelInput("Volumen de agua a diluir (mL)"), "100");
+    await user.click(screen.getByRole("button", { name: "Guardar vial" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Cancelar" }).disabled).toBe(true));
+
+    const esperarBloqueo = esperarPopstates(2); // atrás real (ignorado, bloqueado) + go(1) de restauración
+    history.back();
+    await esperarBloqueo;
+    expect(screen.getByText("Nuevo vial de I-131")).toBeTruthy(); // atrás bloqueado -- sigue abierto
+
+    // El cierre por éxito también desmonta el nivel -- mismo mecanismo de
+    // cleanup que cualquier otro cierre, con su propio history.go(-1)
+    // asíncrono (Etapa 3b). Hay que esperar ESE popstate antes de que
+    // termine el test -- sin esto, el crédito queda pendiente y se filtra
+    // al test siguiente (mismo hallazgo real ya documentado en los otros
+    // *.test.jsx de esta etapa).
+    const esperarCierre = esperarPopstates(1);
+    resolverGuardar();
+    await esperarCierre;
+    expect(screen.queryByText("Nuevo vial de I-131")).toBeNull(); // éxito -- se cerró solo
+  });
+
+  // Punto 1 del pedido de Pablo: SÍ pueden estar los 3 abiertos a la vez --
+  // ningún botón se deshabilita ni cierra a los otros al abrir uno nuevo.
+  // Orden de la pila = orden CRONOLÓGICO de apertura (no el orden de los
+  // hooks en el código) -- un atrás cierra el ÚLTIMO abierto primero (LIFO),
+  // igual criterio que cualquier otro apilado de este mecanismo.
+  test("2 formularios abiertos a la vez (Vial + Madre): el atrás cierra el ÚLTIMO abierto primero", async () => {
+    FLAG_MADRE_HIJO = true;
+    const user = userEvent.setup();
+    render(<TabStockViales catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} />);
+
+    await user.click(await screen.findByText("Cargar vial (lote anterior al sistema madre/hijo)"));
+    expect(await screen.findByText("Cargar vial (lote anterior al sistema madre/hijo)", { selector: "h3" })).toBeTruthy();
+    await user.click(screen.getByText("+ Nuevo stock madre"));
+    expect(await screen.findByText("Nuevo stock madre de I-131")).toBeTruthy();
+    // los 2 siguen abiertos a la vez -- abrir el 2do no cerró al 1ro.
+    expect(screen.getByText("Cargar vial (lote anterior al sistema madre/hijo)", { selector: "h3" })).toBeTruthy();
+
+    let esperar = esperarPopstates(1);
+    history.back(); // 1er atrás -- cierra el último abierto (Madre)
+    await esperar;
+    expect(screen.queryByText("Nuevo stock madre de I-131")).toBeNull();
+    expect(screen.getByText("Cargar vial (lote anterior al sistema madre/hijo)", { selector: "h3" })).toBeTruthy(); // el otro, sin tocar
+
+    esperar = esperarPopstates(1);
+    history.back(); // 2do atrás -- ahora el vial
+    await esperar;
+    expect(screen.queryByText("Cargar vial (lote anterior al sistema madre/hijo)", { selector: "h3" })).toBeNull();
+  });
+
+  // Punto 2: convivencia con VialDetalle (vialSeleccionadoId) y con
+  // ModalAnularActa (mAnular). Un formulario que quedó abierto (nunca se
+  // cerró, sólo se tocó un vial de la lista) se OCULTA al entrar al detalle
+  // (otra rama de JSX) pero sigue "abierto" para el hook -- su entrada de
+  // pila queda tal cual, debajo de lo que se apile encima. 3 niveles acá:
+  // formulario (abajo) -> VialDetalle -> ModalAnularActa (arriba). El atrás
+  // los cierra de arriba hacia abajo, y el formulario reaparece tal cual
+  // había quedado.
+  test("convivencia con VialDetalle + ModalAnularActa: un formulario abierto queda debajo, orden de pila correcto", async () => {
+    FLAG_MADRE_HIJO = true;
+    vialesParaTest = [vial({ id: "v1", lote: "I131-CONVIVENCIA", fechaCalibracion: AHORA })]; // legado, sin forma
+    const usuarioAdmin = { ...usuario, sedeAuditando: "central" };
+    const user = userEvent.setup();
+    render(<TabStockViales catalogo={catalogo} usuario={usuarioAdmin} esAdmin={true} onToast={vi.fn()} />);
+
+    await user.click(await screen.findByText("Cargar vial (lote anterior al sistema madre/hijo)"));
+    expect(await screen.findByText("Cargar vial (lote anterior al sistema madre/hijo)", { selector: "h3" })).toBeTruthy();
+
+    await user.click((await screen.findAllByText("I131-CONVIVENCIA"))[0]);
+    expect(await screen.findByText(/Volver a stock/)).toBeTruthy();
+    // el formulario deja de RENDERIZARSE (otra rama), pero no se cerró.
+    expect(screen.queryByText("Cargar vial (lote anterior al sistema madre/hijo)", { selector: "h3" })).toBeNull();
+
+    await user.click(await screen.findByText("Anular stock"));
+    expect(await screen.findByText("Anular acta")).toBeTruthy();
+
+    let esperar = esperarPopstates(1);
+    history.back(); // 1er atrás -- cierra SOLO ModalAnularActa
+    await esperar;
+    expect(screen.queryByText("Anular acta")).toBeNull();
+    expect(await screen.findByText(/Volver a stock/)).toBeTruthy(); // VialDetalle, sin tocar
+
+    esperar = esperarPopstates(1);
+    history.back(); // 2do atrás -- cierra VialDetalle, vuelve a la lista
+    await esperar;
+    expect(screen.queryByText(/Volver a stock/)).toBeNull();
+    expect(await screen.findByText("Cargar vial (lote anterior al sistema madre/hijo)", { selector: "h3" })).toBeTruthy(); // reaparece tal cual
+
+    esperar = esperarPopstates(1);
+    history.back(); // 3er atrás -- ahora sí cierra el formulario
+    await esperar;
+    expect(screen.queryByText("Cargar vial (lote anterior al sistema madre/hijo)", { selector: "h3" })).toBeNull();
+  });
+
+  // Punto 5: con la bandera apagada, los botones de madre/hijo no existen
+  // -- mostrarFormMadre/mostrarFormHijo nunca pueden pasar a true, así que
+  // sus 2 useAtrasCierraNivel nunca empujan nada a la pila. __pilaLongitudParaTests
+  // confirma esto DIRECTO (no por inferencia de cuántos atrás hicieron falta).
+  test("bandera APAGADA: sin nivel fantasma -- sólo el form de vial llega a aportar a la pila", async () => {
+    render(<TabStockViales catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} />);
+    await screen.findByText("+ Nuevo vial");
+    expect(__pilaLongitudParaTests()).toBe(0);
+
+    const user = userEvent.setup();
+    await user.click(screen.getByText("+ Nuevo vial"));
+    expect(__pilaLongitudParaTests()).toBe(1); // sólo el form de vial
+
+    const esperar = esperarPopstates(1);
+    history.back();
+    await esperar;
+    expect(__pilaLongitudParaTests()).toBe(0);
+  });
+
+  // Punto 5, caso "prendida": abrir y cerrar madre y, por separado, hijo,
+  // deja la pila en 0 cada vez -- ninguno de los 2 deja un residuo.
+  test("bandera PRENDIDA: abrir y cerrar madre y, por separado, hijo, deja la pila en 0 cada vez", async () => {
+    FLAG_MADRE_HIJO = true;
+    vialesParaTest = [madreDeTest()];
+    const user = userEvent.setup();
+    render(<TabStockViales catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} />);
+    expect(__pilaLongitudParaTests()).toBe(0);
+
+    await user.click(await screen.findByText("+ Nuevo stock madre"));
+    expect(__pilaLongitudParaTests()).toBe(1);
+    let esperar = esperarPopstates(1);
+    history.back();
+    await esperar;
+    expect(__pilaLongitudParaTests()).toBe(0);
+
+    await user.click(await screen.findByText("Preparar stock hijo"));
+    expect(__pilaLongitudParaTests()).toBe(1);
+    esperar = esperarPopstates(1);
+    history.back();
+    await esperar;
+    expect(__pilaLongitudParaTests()).toBe(0);
   });
 });

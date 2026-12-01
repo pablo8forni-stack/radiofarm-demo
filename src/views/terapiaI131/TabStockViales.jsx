@@ -19,6 +19,7 @@ import { mCiATextoMicroCi, microCiAMCi, volumenTotalDilucion, pareceErrorDeUnida
 import { vialMadreHijoHabilitada } from "../../helpers/flags.js";
 import { construirPayloadMadreSolucion, construirPayloadMadreCapsula, construirPayloadHijo } from "../../helpers/vialMadreHijoI131.js";
 import { estadoCapsula } from "../../helpers/capsulaI131.js";
+import { useAtrasCierraNivel } from "../../hooks/useAtrasCierraNivel.js";
 
 // volumenAlicuota/volumenDiluyente (25/11, Pablo): reemplazan al viejo campo
 // único "Volumen inicial" en el FORMULARIO -- volumenInicial sigue
@@ -612,6 +613,25 @@ export function TabStockViales({ catalogo, usuario, esAdmin, onToast }) {
   // el detalle ya sabe si el vial elegido está decaído (vialSeleccionado.
   // _remanente.estaDecaido) sin tener que recalcularlo de nuevo.
   const vialSeleccionado = vialSeleccionadoId ? [...vigentes, ...decaidos].find((v) => v.id === vialSeleccionadoId) : null;
+
+  // Botón atrás de Android (Commit 4a, aprobado por Pablo) -- los 3
+  // formularios inline de esta pantalla como niveles propios de
+  // useAtrasCierraNivel. En los 3, el callback es EXACTAMENTE el mismo que
+  // ya usan la X y "Cancelar" visibles del formulario (sólo
+  // setMostrarFormX(false); ninguno de los 3 resetea su form ni ningún
+  // estado auxiliar al cerrar -- confirmoLegado se resetea sólo al volver a
+  // ABRIR el form legado, abrirNuevoVial más arriba, así que dejarlo sin
+  // tocar al cerrar es el mismo comportamiento de siempre que ya tenían la
+  // X y Cancelar). guardandoX como 3er argumento, mismo flag que ya
+  // deshabilita su propio Cancelar visible. Los 3 hooks van ANTES del
+  // early-return de vialSeleccionado (reglas de hooks) -- mientras
+  // VialDetalle está abierto, un formulario que quedó abierto por debajo
+  // (el usuario nunca lo cerró, sólo tocó un vial de la lista) sigue
+  // "abierto" para el hook y su entrada de pila queda tal cual, debajo de
+  // la que VialDetalle apila encima.
+  useAtrasCierraNivel(mostrarFormVial, () => setMostrarFormVial(false), guardandoVial);
+  useAtrasCierraNivel(mostrarFormMadre, () => setMostrarFormMadre(false), guardandoMadre);
+  useAtrasCierraNivel(mostrarFormHijo, () => setMostrarFormHijo(false), guardandoHijo);
 
   // Antes esto era un `if (vialSeleccionado) return <VialDetalle .../>` --
   // un return temprano separado del resto del JSX. Eso dejaba
