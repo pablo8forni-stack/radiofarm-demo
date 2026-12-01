@@ -44,6 +44,13 @@ beforeEach(() => {
 afterEach(async () => {
   const antes = __popstatesPendientesParaTests();
   cleanup();
+  // Etapa 3b (30/11): el crédito de "ignorar" de un cierre agrupado ya NO
+  // se registra sincrónicamente dentro de cleanup() -- queda diferido a un
+  // queueMicrotask (ver useAtrasCierraNivel.js), para poder agrupar varios
+  // niveles que se desmontan en el mismo ciclo en UNA sola navegación. Sin
+  // dejar correr ese microtask antes de medir, "pendientes" saldría 0 por
+  // error, aunque un crédito esté a punto de registrarse.
+  await Promise.resolve();
   const pendientes = __popstatesPendientesParaTests() - antes;
   await esperarPopstates(pendientes);
 });

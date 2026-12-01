@@ -15,6 +15,10 @@ beforeEach(() => {
 afterEach(async () => {
   const antes = __popstatesPendientesParaTests();
   cleanup();
+  // Etapa 3b (30/11): ver el mismo comentario en Modal.test.jsx -- el
+  // crédito de un cierre agrupado se registra en un microtask diferido,
+  // no sincrónicamente dentro de cleanup().
+  await Promise.resolve();
   const pendientes = __popstatesPendientesParaTests() - antes;
   if (pendientes > 0) await esperarPopstatesParaDrenar(pendientes);
 });

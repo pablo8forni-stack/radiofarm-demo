@@ -39,6 +39,86 @@ const pila = [];
 // el handler global, si lo ve en 1 o más, lo decrementa y no toca la pila.
 let popstatesProgramaticosAIgnorar = 0;
 
+// Autolimpieza del contador (Etapa 3b, 30/11, hallazgo real -- NO sólo
+// hipotético en jsdom, ver comentario largo de consumirCicloDeCierre más
+// abajo): si el popstate esperado para un crédito nunca llega (un
+// navegador real podría perder una navegación encolada igual que jsdom, no
+// confirmado todavía sin dispositivo), ese crédito quedaría trabado para
+// siempre -- el PRÓXIMO atrás real del usuario se ignoraría por error en
+// vez de cerrar lo que corresponde. Cola FIFO de timers, uno por crédito
+// (nunca un solo timer global): consumirCreditoPorPopstate() saca y cancela
+// el MÁS VIEJO -- asume que las navegaciones programáticas resuelven más o
+// menos en el orden en que se encolaron, igual que cualquier cola de
+// trabajo async. Al vencer, un timer decrementa 1 -- NUNCA resetea el
+// contador entero a 0 -- para no pisar el crédito de otro ciclo que
+// legítimamente sigue en vuelo.
+//
+// 500ms (plazo a ajustar con la prueba en Android real, por eso es una
+// constante con nombre, no un número suelto): en nuestras propias pruebas
+// (jsdom) un history.back()/go() resuelve en milisegundos, nunca cerca de
+// esto -- da margen amplio sin demora perceptible para la técnica si el
+// popstate de verdad nunca llega.
+//
+// Riesgo residual DOCUMENTADO, no resuelto (decisión explícita de Pablo:
+// sin el Set de estados esperados, sólo el contador simple) -- si el
+// popstate llega TARDE, después de que su timer ya decrementó el crédito,
+// manejarPopState ya no tiene forma de reconocerlo como "propio": lo trata
+// como un atrás real del usuario y cierra lo que esté en el tope de la
+// pila en ese momento, sin relación con la navegación original. Cubierto
+// con un test que DOCUMENTA este comportamiento tal cual es, no que lo
+// arregla (ver useAtrasCierraNivel.test.js).
+export const TIMEOUT_AUTOLIMPIEZA_CREDITO_MS = 500;
+const colaDeCreditos = []; // ids de setTimeout, en el orden en que se registraron
+
+function registrarCreditoAIgnorar() {
+  popstatesProgramaticosAIgnorar++;
+  const timerId = setTimeout(() => {
+    const idx = colaDeCreditos.indexOf(timerId);
+    if (idx !== -1) colaDeCreditos.splice(idx, 1);
+    popstatesProgramaticosAIgnorar = Math.max(0, popstatesProgramaticosAIgnorar - 1);
+  }, TIMEOUT_AUTOLIMPIEZA_CREDITO_MS);
+  colaDeCreditos.push(timerId);
+}
+
+function consumirCreditoPorPopstate() {
+  popstatesProgramaticosAIgnorar = Math.max(0, popstatesProgramaticosAIgnorar - 1);
+  const timerId = colaDeCreditos.shift(); // FIFO -- el crédito más viejo se consume primero
+  if (timerId != null) clearTimeout(timerId);
+}
+
+// Agrupamiento de cierres del mismo ciclo (Etapa 3b, 30/11): cuando 2+
+// niveles se desmontan en el MISMO ciclo síncrono de React (ej. cambio de
+// pestaña con VialDetalle + su formulario todavía abiertos -- App.jsx deja
+// de renderizar TODO ese subárbol de una sola vez), cada cleanup llamaba a
+// su PROPIO history.back() -- N llamadas encoladas casi al mismo tiempo,
+// antes de que la primera resuelva. Hallazgo real de esta sesión: en
+// jsdom, sólo la 1ª de ellas dispara su popstate -- las siguientes se
+// PIERDEN por completo (confirmado con una espera real de 500ms en una
+// ronda anterior). Si un navegador real hace lo mismo, el contador de
+// arriba quedaría permanentemente desincronizado.
+//
+// Arreglo: en vez de navegar en cada cleanup, se acumula cuántos niveles
+// se cerraron en este ciclo y se hace UNA sola navegación -- history.go(-n)
+// dispara exactamente 1 popstate sin importar cuántos pasos salte (a
+// diferencia de n llamadas a back()/go(1), que en jsdom pierden todas
+// menos la primera). queueMicrotask (no un setTimeout(,0)) -- React corre
+// TODOS los cleanups de un mismo desmontaje de forma síncrona, sin ceder
+// el control entre uno y otro; para cuando el microtask llega a correr, ya
+// pasaron todos los cleanups de ESE ciclo y profundidadPendienteEnEsteCiclo
+// tiene el total correcto. Un cierre que llega en un ciclo DISTINTO (ej.
+// un atrás real mucho después) encuentra el contador ya en 0 -- arranca su
+// propio ciclo, con su propio go(-1) y su propio crédito, sin tocar nada
+// de esto.
+let profundidadPendienteEnEsteCiclo = 0;
+
+function consumirCicloDeCierre() {
+  const n = profundidadPendienteEnEsteCiclo;
+  profundidadPendienteEnEsteCiclo = 0;
+  if (n === 0) return; // defensivo -- no debería poder pasar
+  registrarCreditoAIgnorar();
+  history.go(-n);
+}
+
 // Bloqueo de PIN (useAppLock, decisión de Pablo 30/11): "atrás" se trata
 // exactamente igual que el bloqueo de guardado de un nivel puntual -- no
 // cierra nada, restaura la profundidad -- pero es un bloqueo GLOBAL (no de
@@ -62,13 +142,13 @@ function restaurarProfundidadSinNuevaEntrada() {
   // guarda = 3 entradas de más que después habría que desenredar) -- go(1)
   // no tiene ese problema, la profundidad real de la pila nunca cambia por
   // esto.
-  popstatesProgramaticosAIgnorar++;
+  registrarCreditoAIgnorar();
   history.go(1);
 }
 
 function manejarPopState() {
   if (popstatesProgramaticosAIgnorar > 0) {
-    popstatesProgramaticosAIgnorar--;
+    consumirCreditoPorPopstate();
     return;
   }
   if (pila.length === 0) return;
@@ -134,18 +214,22 @@ export function useAtrasCierraNivel(abierto, cerrar, bloqueado = false) {
       // historial ya la consumió el popstate real del usuario).
       if (idx === -1) return;
       pila.splice(idx, 1);
-      popstatesProgramaticosAIgnorar++;
-      history.back();
+      if (profundidadPendienteEnEsteCiclo === 0) queueMicrotask(consumirCicloDeCierre);
+      profundidadPendienteEnEsteCiclo++;
     };
   }, [abierto]);
 }
 
 // Sólo para tests -- limpia el estado de módulo (pila, contador, bloqueo
-// global) entre test cases. Nunca se usa en código de producción.
+// global, cola de timers de autolimpieza y ciclo de cierre pendiente)
+// entre test cases. Nunca se usa en código de producción.
 export function __resetParaTests() {
   pila.length = 0;
   popstatesProgramaticosAIgnorar = 0;
   appBloqueada = false;
+  profundidadPendienteEnEsteCiclo = 0;
+  colaDeCreditos.forEach((timerId) => clearTimeout(timerId));
+  colaDeCreditos.length = 0;
 }
 
 // Sólo para tests -- lee el contador de "popstates programáticos a
@@ -167,4 +251,13 @@ export function __popstatesPendientesParaTests() {
 // ver el comentario largo en el test).
 export function __pilaLongitudParaTests() {
   return pila.length;
+}
+
+// Sólo para tests -- cuántos timers de autolimpieza hay pendientes en la
+// cola FIFO ahora mismo. Confirma que consumirCreditoPorPopstate cancela
+// el timer del crédito que acaba de consumir (y no deja ninguno
+// "colgado" que después, al vencer solo, decremente un crédito de otro
+// ciclo sin relación).
+export function __colaDeCreditosLongitudParaTests() {
+  return colaDeCreditos.length;
 }

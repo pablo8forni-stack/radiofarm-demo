@@ -30,18 +30,22 @@ beforeEach(() => {
 // Drenaje ACOTADO, mejor esfuerzo (no indefinido): a diferencia de
 // Modal.test.jsx/ModalAnularActa.test.jsx (que desmontan UN nivel por
 // vez), varios tests de este archivo dejan 2 niveles anidados abiertos al
-// terminar (VialDetalle + el formulario) -- cleanup() los desmonta a los
-// 2 juntos, encolando 2 history.back() casi simultáneos, y el 2do se
-// pierde en jsdom (ver comentario de beforeEach). Esperar sin límite a
-// que lleguen TODOS los pendientes podía colgar el test (hallazgo real)
-// -- se espera lo que llegue dentro de una ventana corta y se sigue, el
-// __resetParaTests() del próximo beforeEach ya deja todo limpio de
-// cualquier forma.
+// terminar (VialDetalle + el formulario). Etapa 3b (30/11): esto ya NO
+// encola 2 history.back() independientes -- useAtrasCierraNivel.js ahora
+// agrupa los cleanups del mismo ciclo síncrono en UNA sola navegación
+// (history.go(-n)), así que el caso de "el 2do back se pierde en jsdom"
+// que motivó este archivo debería dejar de pasar acá. El drenaje acotado
+// se mantiene de todos modos, como red de seguridad -- el
+// __resetParaTests() del próximo beforeEach deja todo limpio igual.
 afterEach(async () => {
   const antes = __popstatesPendientesParaTests();
   cleanup();
   vi.restoreAllMocks();
   vi.useRealTimers();
+  // El crédito de un cierre agrupado se registra en un microtask diferido
+  // (queueMicrotask, no sincrónicamente dentro de cleanup()) -- hay que
+  // dejarlo correr antes de medir "pendientes", o saldría 0 por error.
+  await Promise.resolve();
   const pendientes = __popstatesPendientesParaTests() - antes;
   if (pendientes > 0) await esperarPopstatesAcotado(pendientes, 300);
 });

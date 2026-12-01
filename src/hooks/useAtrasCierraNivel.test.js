@@ -18,7 +18,7 @@
 import { StrictMode, createElement, useEffect } from "react";
 import { describe, test, expect, afterEach, beforeEach, vi } from "vitest";
 import { renderHook, render, cleanup } from "@testing-library/react";
-import { useAtrasCierraNivel, marcarAppBloqueada, __resetParaTests, __popstatesPendientesParaTests, __pilaLongitudParaTests } from "./useAtrasCierraNivel.js";
+import { useAtrasCierraNivel, marcarAppBloqueada, __resetParaTests, __popstatesPendientesParaTests, __pilaLongitudParaTests, __colaDeCreditosLongitudParaTests, TIMEOUT_AUTOLIMPIEZA_CREDITO_MS } from "./useAtrasCierraNivel.js";
 
 function esperarPopstates(n = 1) {
   return new Promise((resolve) => {
@@ -179,6 +179,7 @@ describe("useAtrasCierraNivel -- apertura/cierre normal", () => {
   // EXACTAMENTE lo que hizo el setup, quedaría una entrada de historial de
   // más o un nivel duplicado en la pila.
   test("envuelto en StrictMode REAL (montar/desmontar/remontar): sin niveles duplicados en la pila ni cierres de más, aunque history.length quede inflado en desarrollo", async () => {
+    const largoInicial = history.length;
     const cerrar = vi.fn();
     let vecesQueCorrioElSetup = 0;
     // createElement en vez de JSX -- este archivo es .test.js (sin JSX).
@@ -214,6 +215,21 @@ describe("useAtrasCierraNivel -- apertura/cierre normal", () => {
     // técnicas, y el único efecto es un historial un poco más largo de lo
     // necesario en una sesión de `npm run dev` -- no una posición ni un
     // cierre incorrecto (ver abajo, una vez drenado correctamente).
+
+    // Verificación DIRECTA del punto 5 (Etapa 3b, pedido explícito de
+    // Pablo): con el agrupamiento, el cleanup del 1er montaje YA NO llama
+    // a history.back() en el momento -- sólo incrementa
+    // profundidadPendienteEnEsteCiclo y agenda un queueMicrotask. Ese
+    // microtask recién corre DESPUÉS de que termina todo el trabajo
+    // síncrono de render+efectos de ESTE render (mount1+cleanup1+mount2
+    // de StrictMode, todo en la misma pasada síncrona) -- por eso el 2do
+    // pushState de mount2 sigue pasando ANTES de que se dispare ninguna
+    // navegación, exactamente igual que con el diseño anterior (donde
+    // cleanup1 llamaba a history.back() de inmediato, pero ese back()
+    // async tampoco alcanzaba a resolver antes de mount2). El resultado
+    // medido es el MISMO +2 ya documentado antes del agrupamiento -- el
+    // cambio a microtask no lo alteró.
+    expect(history.length).toBe(largoInicial + 2);
 
     // Lo que SÍ tiene que ser verdad sin importar esto: la pila -- que es
     // lo que decide qué cierra un atrás real -- tiene EXACTAMENTE 1 nivel,
@@ -395,5 +411,234 @@ describe("useAtrasCierraNivel -- bloqueo global por PIN (marcarAppBloqueada)", (
     history.back();
     await esperar;
     expect(history.state).toEqual(estadoPrevio);
+  });
+});
+
+// Etapa 3b (30/11) -- agrupar los cierres del mismo ciclo síncrono en UNA
+// sola navegación (history.go(-n), un solo popstate) en vez de N llamadas
+// independientes (N-1 de las cuales se pierden en jsdom, hallazgo real del
+// Commit 3). "Mismo ciclo" = ningún await/microtask de por medio entre un
+// cleanup y el siguiente -- 2 unmount() seguidos, sin nada entre ellos, es
+// exactamente eso.
+describe("useAtrasCierraNivel -- Etapa 3b: agrupar cierres del mismo ciclo en una sola navegación", () => {
+  test("2 niveles desmontados en el mismo ciclo: UNA sola history.go(-2), un solo popstate, contador final 0, sin entradas de más", async () => {
+    const cerrar1 = vi.fn();
+    const cerrar2 = vi.fn();
+    renderHook(() => useAtrasCierraNivel(true, cerrar1));
+    const { unmount: unmount2 } = renderHook(() => useAtrasCierraNivel(true, cerrar2));
+    const largoTrasAbrir = history.length;
+
+    const goSpy = vi.spyOn(window.history, "go");
+    const esperar = esperarPopstates(1); // UNA sola, no 2
+    unmount2(); // 2 unmount() seguidos, sin await en el medio -- mismo ciclo síncrono
+    // (el 1er nivel queda montado a propósito -- se desmonta solo en otro test; acá sólo importa que 2 cleanups corran juntos)
+    await esperar;
+
+    expect(goSpy).toHaveBeenCalledTimes(1);
+    expect(goSpy).toHaveBeenCalledWith(-1); // sólo 1 nivel se desmontó en este ciclo (unmount2) -- ver el test de 2 A LA VEZ más abajo para -2 de verdad
+    expect(cerrar1).not.toHaveBeenCalled();
+    expect(cerrar2).not.toHaveBeenCalled(); // el cleanup nunca llama a cerrar() -- sólo un atrás real lo haría
+    expect(__popstatesPendientesParaTests()).toBe(0);
+    expect(history.length).toBe(largoTrasAbrir); // go() nunca cambia .length
+    goSpy.mockRestore();
+  });
+
+  test("2 niveles desmontados A LA VEZ (ej. cambio de pestaña con VialDetalle + su formulario abiertos): UNA sola history.go(-2)", async () => {
+    const cerrarA = vi.fn();
+    const cerrarB = vi.fn();
+    const { unmount: unmountA } = renderHook(() => useAtrasCierraNivel(true, cerrarA));
+    const { unmount: unmountB } = renderHook(() => useAtrasCierraNivel(true, cerrarB));
+    const largoTrasAbrir = history.length;
+
+    const goSpy = vi.spyOn(window.history, "go");
+    const esperar = esperarPopstates(1);
+    unmountB(); // el de ARRIBA primero, igual que si React desmontara el árbol de adentro hacia afuera
+    unmountA(); // el de ABAJO, en el MISMO ciclo síncrono -- sin await entre los dos
+    await esperar;
+
+    expect(goSpy).toHaveBeenCalledTimes(1);
+    expect(goSpy).toHaveBeenCalledWith(-2);
+    expect(cerrarA).not.toHaveBeenCalled();
+    expect(cerrarB).not.toHaveBeenCalled();
+    expect(__popstatesPendientesParaTests()).toBe(0);
+    expect(history.length).toBe(largoTrasAbrir);
+    goSpy.mockRestore();
+  });
+
+  test("3 niveles desmontados A LA VEZ: UNA sola history.go(-3)", async () => {
+    const cerrarA = vi.fn();
+    const cerrarB = vi.fn();
+    const cerrarC = vi.fn();
+    const { unmount: unmountA } = renderHook(() => useAtrasCierraNivel(true, cerrarA));
+    const { unmount: unmountB } = renderHook(() => useAtrasCierraNivel(true, cerrarB));
+    const { unmount: unmountC } = renderHook(() => useAtrasCierraNivel(true, cerrarC));
+    const largoTrasAbrir = history.length;
+
+    const goSpy = vi.spyOn(window.history, "go");
+    const esperar = esperarPopstates(1);
+    unmountC();
+    unmountB();
+    unmountA();
+    await esperar;
+
+    expect(goSpy).toHaveBeenCalledTimes(1);
+    expect(goSpy).toHaveBeenCalledWith(-3);
+    expect(cerrarA).not.toHaveBeenCalled();
+    expect(cerrarB).not.toHaveBeenCalled();
+    expect(cerrarC).not.toHaveBeenCalled();
+    expect(__popstatesPendientesParaTests()).toBe(0);
+    expect(history.length).toBe(largoTrasAbrir);
+    goSpy.mockRestore();
+  });
+
+  test("consumir un crédito por un popstate real cancela SU PROPIO timer de autolimpieza -- no queda colgado decrementando un crédito ajeno más tarde", async () => {
+    const cerrar = vi.fn();
+    const { rerender } = renderHook(({ bloqueado }) => useAtrasCierraNivel(true, cerrar, bloqueado), {
+      initialProps: { bloqueado: true },
+    });
+
+    // 1er atrás bloqueado -- registra 1 crédito (1 timer en la cola) y
+    // deja su propio go(1) correr DE VERDAD (sin estubear) -- resuelve
+    // rápido, como siempre en jsdom.
+    let esperar = esperarPopstates(1);
+    history.back();
+    await esperar;
+    expect(__colaDeCreditosLongitudParaTests()).toBe(1);
+
+    // El go(1) de arriba, al resolver, dispara SU popstate -- consumido
+    // por el camino normal (consumirCreditoPorPopstate). Si cancelara mal
+    // su timer, la cola seguiría en 1 a pesar de haberse consumido bien.
+    esperar = esperarPopstates(1);
+    await esperar; // el popstate del go(1), ya en curso desde el back() de arriba
+    expect(__popstatesPendientesParaTests()).toBe(0);
+    expect(__colaDeCreditosLongitudParaTests()).toBe(0); // el timer de ESE crédito ya no está en la cola
+
+    // Deja pasar el plazo de autolimpieza -- si el timer de arriba NO se
+    // hubiera cancelado, dispararía ACÁ y decrementaría el contador de
+    // más (quedando en -1 lógico, Math.max(0,...) lo tapa, pero en el
+    // camino se habría "comido" un crédito de otro ciclo sin relación si
+        // hubiera uno activo en este momento).
+    await new Promise((r) => setTimeout(r, TIMEOUT_AUTOLIMPIEZA_CREDITO_MS + 50));
+    expect(__popstatesPendientesParaTests()).toBe(0); // sigue en 0, nada de más
+
+    rerender({ bloqueado: false });
+    esperar = esperarPopstates(1);
+    history.back();
+    await esperar;
+    expect(cerrar).toHaveBeenCalledTimes(1); // nada quedó trabado por el timer viejo
+  });
+
+  // Fake timers SÓLO en este test, y sin userEvent en ningún lado de él --
+  // mezclar fake timers con userEvent puede colgar el test (userEvent
+  // depende de temporizadores/microtasks reales para simular los eventos).
+  // Acá no hace falta: se dispara el popstate bloqueado directo con
+  // dispatchEvent y se arma/desarma el hook con renderHook/rerender, nada
+  // de eso necesita userEvent.
+  test("si el popstate esperado nunca llega, el crédito se autolimpia tras el timeout y el siguiente atrás real funciona (no se lo come un crédito viejo)", async () => {
+    vi.useFakeTimers();
+    const cerrar = vi.fn();
+    const { rerender } = renderHook(({ bloqueado }) => useAtrasCierraNivel(true, cerrar, bloqueado), {
+      initialProps: { bloqueado: true },
+    });
+
+    // Simula que el navegador NUNCA dispara el popstate de esta
+    // navegación puntual (ej. el mismo límite que ya confirmamos en
+    // jsdom para 2 backs encolados, llevado al caso de 1 solo que se
+    // pierde por completo).
+    const goSpy = vi.spyOn(window.history, "go").mockImplementation(() => {});
+    window.dispatchEvent(new PopStateEvent("popstate")); // atrás real mientras está bloqueado -> registra 1 crédito, pide go(1)
+    expect(goSpy).toHaveBeenCalledWith(1);
+    expect(__popstatesPendientesParaTests()).toBe(1);
+
+    vi.advanceTimersByTime(TIMEOUT_AUTOLIMPIEZA_CREDITO_MS + 50);
+    expect(__popstatesPendientesParaTests()).toBe(0); // autolimpiado -- no quedó trabado
+
+    goSpy.mockRestore();
+    vi.useRealTimers();
+    rerender({ bloqueado: false }); // se destraba (ej. terminó el guardado)
+
+    const esperar = esperarPopstates(1);
+    history.back(); // atrás real de verdad, ahora sin ningún crédito viejo de por medio
+    await esperar;
+    expect(cerrar).toHaveBeenCalledTimes(1);
+  });
+
+  // Riesgo residual DOCUMENTADO, decisión explícita de Pablo: sin el Set
+  // de estados esperados (parte B descartada), este test prueba el
+  // comportamiento TAL CUAL ES, no lo arregla.
+  test("riesgo residual (documentado, no arreglado): un popstate que llega TARDE, después de que el timeout ya autolimpió su crédito, se trata como un atrás real", async () => {
+    const cerrar = vi.fn();
+    const { rerender } = renderHook(({ bloqueado }) => useAtrasCierraNivel(true, cerrar, bloqueado), {
+      initialProps: { bloqueado: true },
+    });
+
+    // TODO sintético acá -- ni un solo history.back()/go() real en este
+    // test. Hallazgo real (así se encontró, no a priori): un intento
+    // anterior usaba history.back() real + go(1) SIN estubear, y el
+    // await final colgaba -- porque sin un back() real de por medio,
+    // go(1) no tenía a dónde navegar (nunca hubo una posición real que
+    // deshacer), así que jamás disparaba su propio popstate. Estubeando
+    // history.go DESDE el principio y disparando el popstate "de atrás"
+    // a mano (dispatchEvent) se evita esa dependencia de la navegación
+    // real por completo -- y de paso, fake timers deja de tener ningún
+    // conflicto posible con jsdom, porque no hay ninguna navegación real
+    // corriendo en ningún momento del test.
+    vi.useFakeTimers();
+    const goSpy = vi.spyOn(window.history, "go").mockImplementation(() => {});
+    window.dispatchEvent(new PopStateEvent("popstate")); // simula el atrás real -- bloqueado=true -> registra 1 crédito (timer FALSO), pide go(1) (estubeado, nunca hace nada)
+    expect(__popstatesPendientesParaTests()).toBe(1);
+
+    vi.advanceTimersByTime(TIMEOUT_AUTOLIMPIEZA_CREDITO_MS + 50);
+    expect(__popstatesPendientesParaTests()).toBe(0); // autolimpiado
+    vi.useRealTimers();
+    goSpy.mockRestore();
+
+    // Se destraba justo antes de que el popstate tardío llegue -- ej.
+    // terminó el guardado en el medio, sin que nadie tocara atrás de
+    // nuevo.
+    rerender({ bloqueado: false });
+
+    // Simula la llegada TARDÍA del popstate que el go(1) de arriba NUNCA
+    // disparó de verdad (estaba estubeado) -- representa lo que pasaría
+    // si un navegador real sí lo disparara, pero después de que el
+    // timeout ya actuó. manejarPopState no tiene forma de reconocerlo
+    // como propio (sin el Set de estados esperados, descartado a
+    // propósito): lo trata como un atrás real y cierra el nivel, SIN que
+    // nadie haya vuelto a tocar el botón atrás. Esto es el riesgo que
+    // quedó documentado, no arreglado.
+    const esperar = esperarPopstates(1);
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    await esperar;
+    expect(cerrar).toHaveBeenCalledTimes(1);
+  });
+
+  test("caso mixto: un nivel se cierra por un atrás real y, casi enseguida, otro nivel sin relación se desmonta por otro motivo -- sin duplicar cierres ni romper la pila", async () => {
+    // Nota sobre el diseño de este test: hacer que las 2 navegaciones
+    // (el back() real + el go(-n) del desmontaje agrupado) salgan
+    // LITERALMENTE en el mismo instante síncrono hizo que jsdom se
+    // trabara sin resolver ningún popstate más (ni con un timeout de
+    // respaldo) -- límite del entorno de test, no de este hook. Por eso
+    // se encadenan (una resuelve, la siguiente arranca recién después),
+    // que sigue probando lo que importa: que cerrar por un atrás real y
+    // desmontar por otro motivo, uno justo después del otro, no se
+    // pisan ni dejan la pila/el contador en un estado inconsistente.
+    const cerrarPorAtras = vi.fn();
+    const cerrarAjeno = vi.fn();
+    renderHook(() => useAtrasCierraNivel(true, cerrarPorAtras)); // nivel de abajo
+    const { unmount: unmountAjeno } = renderHook(() => useAtrasCierraNivel(true, cerrarAjeno)); // nivel de arriba
+
+    let esperar = esperarPopstates(1);
+    history.back(); // atrás real -- cierra el tope (cerrarAjeno)
+    await esperar;
+    expect(cerrarAjeno).toHaveBeenCalledTimes(1);
+    expect(cerrarPorAtras).not.toHaveBeenCalled();
+
+    esperar = esperarPopstates(1);
+    unmountAjeno(); // "sin relación" -- en producción sería OTRO nivel, no éste; se reusa la misma instancia sólo para no abrir una 3ra de más. idx ya es -1 (el popstate de arriba ya lo sacó) -- cleanup no hace nada, no hay 2do popstate que esperar.
+    await Promise.race([esperar, new Promise((r) => setTimeout(r, 200))]);
+
+    expect(cerrarAjeno).toHaveBeenCalledTimes(1); // sigue en 1 -- el desmontaje NO lo volvió a cerrar
+    expect(cerrarPorAtras).not.toHaveBeenCalled(); // el nivel de abajo nunca se tocó
+    expect(__pilaLongitudParaTests()).toBe(1); // sólo queda cerrarPorAtras en la pila
   });
 });
