@@ -1,9 +1,44 @@
-import { describe, test, expect, vi, afterEach } from "vitest";
-import { cleanup, render, screen, fireEvent } from "@testing-library/react";
+import { describe, test, expect, vi, beforeEach, afterEach } from "vitest";
+import { cleanup, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ModalAnularActa } from "./ModalAnularActa.jsx";
+import { __popstatesPendientesParaTests } from "../../hooks/useAtrasCierraNivel.js";
 
-afterEach(cleanup);
+beforeEach(() => {
+  history.pushState(null, "", location.href);
+});
+// Modal.jsx (botón atrás, Commit 2) ya usa useAtrasCierraNivel por dentro --
+// cualquier test de este archivo que monte <ModalAnularActa> deja un
+// history.back() asíncrono pendiente en su cleanup implícito; sin drenarlo
+// acá, se filtra al test que corre después (mismo hallazgo real que en
+// Modal.test.jsx/useAtrasCierraNivel.test.js).
+afterEach(async () => {
+  const antes = __popstatesPendientesParaTests();
+  cleanup();
+  const pendientes = __popstatesPendientesParaTests() - antes;
+  if (pendientes > 0) await esperarPopstatesParaDrenar(pendientes);
+});
+function esperarPopstatesParaDrenar(n) {
+  return new Promise((resolve) => {
+    let c = 0;
+    function h() { c++; if (c >= n) { window.removeEventListener("popstate", h); resolve(); } }
+    window.addEventListener("popstate", h);
+  });
+}
+
+function esperarPopstates(n = 1) {
+  return new Promise((resolve) => {
+    let c = 0;
+    function h() {
+      c++;
+      if (c >= n) {
+        window.removeEventListener("popstate", h);
+        resolve();
+      }
+    }
+    window.addEventListener("popstate", h);
+  });
+}
 
 // Paso T (19/11): el selector de tipo de anulación depende SOLO de
 // acta.pacienteFicha -- ya presente en Tc-99m/Lutecio-177 ("paciente") y
@@ -78,5 +113,40 @@ describe("ModalAnularActa -- tipo de anulación", () => {
     await user.click(screen.getByRole("button", { name: "Confirmar anulación" }));
 
     expect(onConfirm).toHaveBeenCalledWith(ACTA_CON_FICHA, "No vino", "estudio_no_realizado");
+  });
+});
+
+// Botón atrás de Android (plan aprobado por Pablo, 30/11, Commit 2b) --
+// test REPRESENTATIVO del cableado de bloqueadoCierre en los 9 modales de
+// esta etapa: no hace falta uno igual por cada uno, el mecanismo en sí ya
+// está probado a fondo en Modal.test.jsx -- esto prueba el caso real de UN
+// consumidor concreto, con su propio flag `enviando` y su propio
+// onConfirm asíncrono de verdad.
+describe("ModalAnularActa -- botón atrás respeta bloqueadoCierre (enviando)", () => {
+  test("con enviando=true (onConfirm todavía en vuelo) un atrás no cierra el modal; al terminar, sí", async () => {
+    const onClose = vi.fn();
+    let resolverConfirm;
+    const onConfirm = vi.fn(() => new Promise((r) => { resolverConfirm = r; }));
+    render(<ModalAnularActa acta={ACTA_SIN_FICHA} resumen="Movimiento Test" onConfirm={onConfirm} onClose={onClose} />);
+
+    await userEvent.setup().type(labelInput("Motivo de la anulación (obligatorio)"), "Test");
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar anulación" }));
+    // enviando=true mientras onConfirm no resolvió -- el propio botón
+    // "Cancelar" ya lo confirma (mismo criterio que el atrás debe respetar).
+    await waitFor(() => expect(screen.getByRole("button", { name: "Cancelar" }).disabled).toBe(true));
+
+    let esperar = esperarPopstates(2); // atrás real + go(1) de restauración
+    history.back();
+    await esperar;
+
+    expect(onClose).not.toHaveBeenCalled(); // atrás bloqueado -- el modal sigue abierto
+
+    resolverConfirm();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Cancelar" }).disabled).toBe(false));
+
+    esperar = esperarPopstates(1);
+    history.back();
+    await esperar;
+    expect(onClose).toHaveBeenCalledTimes(1); // destrabado, ahora sí cierra
   });
 });

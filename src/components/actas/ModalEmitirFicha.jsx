@@ -59,7 +59,7 @@ export function ModalEmitirFicha({ sedeId, usuarioEmail, onClose, onEmitida }) {
   }
 
   return (
-    <Modal open title="Emitir ficha" onClose={onClose} size="sm">
+    <Modal open title="Emitir ficha" onClose={onClose} size="sm" bloqueadoCierre={enviando}>
       <div className="flex flex-col gap-4">
         <Input label="N° de Ficha (VM RIS)" value={numero} onChange={(e) => setNumero(e.target.value)} inputMode="numeric" placeholder="Sólo números" />
         <Input label="DNI" value={dni} onChange={(e) => setDni(e.target.value)} inputMode="numeric" />

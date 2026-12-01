@@ -33,7 +33,7 @@ export function ModalAnular({ mov, catalogo, onConfirm, onClose }) {
     }
   }
   return (
-    <Modal open title={esTransferencia ? "Anular transferencia" : "Anular movimiento"} onClose={onClose} size="sm">
+    <Modal open title={esTransferencia ? "Anular transferencia" : "Anular movimiento"} onClose={onClose} size="sm" bloqueadoCierre={enviando}>
       <div className="flex flex-col gap-4">
         <div className="bg-orange-50 border border-orange-100 rounded-xl px-4 py-3 text-xs text-orange-800">
           {esTransferencia ? (

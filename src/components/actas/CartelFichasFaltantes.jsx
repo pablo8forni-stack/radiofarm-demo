@@ -171,7 +171,7 @@ export function CartelFichasFaltantes({ sedeId, esAdmin, usuario, anulacionesRaw
         )
       )}
 
-      <Modal open={mDescartar} title="Descartar ficha salteada" onClose={() => setMDescartar(false)} size="sm">
+      <Modal open={mDescartar} title="Descartar ficha salteada" onClose={() => setMDescartar(false)} size="sm" bloqueadoCierre={guardando}>
         <div className="flex flex-col gap-4">
           <p className="text-sm text-gray-600">
             Confirmá que esta ficha fue salteada por VM RIS (muy poco frecuente) -- deja de reclamarse en el cartel, sin afectar la carga normal si el paciente aparece después.

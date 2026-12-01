@@ -55,7 +55,7 @@ export function ModalEgreso({ open, farm, lotes, usuario, onConfirm, onClose }) 
   }
 
   return (
-    <Modal open={open} title={`Egreso — ${farm?.nombre}`} onClose={onClose} size="sm">
+    <Modal open={open} title={`Egreso — ${farm?.nombre}`} onClose={onClose} size="sm" bloqueadoCierre={enviando}>
       <div className="flex flex-col gap-4">
         {!disp.length ? (
           <p className="text-sm text-gray-400 text-center py-6">Sin stock disponible.</p>

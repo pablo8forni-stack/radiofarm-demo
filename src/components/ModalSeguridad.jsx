@@ -71,7 +71,7 @@ export function ModalSeguridad({ open, usuario, onClose, onToast }) {
   }
 
   return (
-    <Modal open={open} title="Seguridad" onClose={() => { limpiar(); onClose(); }} size="sm">
+    <Modal open={open} title="Seguridad" onClose={() => { limpiar(); onClose(); }} size="sm" bloqueadoCierre={guardando}>
       <div className="flex flex-col gap-5">
         <p className="text-xs text-gray-400 leading-relaxed">
           Bloqueo propio de RadioFarm en este dispositivo -- independiente del bloqueo del celular. Se pide de nuevo después de un rato sin usar la app.

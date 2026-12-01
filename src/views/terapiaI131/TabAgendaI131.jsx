@@ -253,7 +253,7 @@ export function TabAgendaI131({ catalogo, usuario, esAdmin, onToast }) {
         <PedidoSemanalI131 sedeId={sedeEfectiva} semana={inicio} turnosSemana={turnosSemana} onToast={onToast} />
       )}
 
-      <Modal open={!!mForm} title={mForm === "editar" ? "Editar turno" : "Nuevo turno"} onClose={() => setMForm(null)} size="lg">
+      <Modal open={!!mForm} title={mForm === "editar" ? "Editar turno" : "Nuevo turno"} onClose={() => setMForm(null)} size="lg" bloqueadoCierre={guardando}>
         <div className="flex flex-col gap-3">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <Input label="Fecha del turno" type="date" value={form.fechaTurno} onChange={(e) => setForm((f) => ({ ...f, fechaTurno: e.target.value }))} />
@@ -299,6 +299,10 @@ export function TabAgendaI131({ catalogo, usuario, esAdmin, onToast }) {
         </div>
       </Modal>
 
+      {/* bloqueadoCierre NO cableado a propósito (decisión de Pablo, 30/11):
+          el botón "Cancelar" visible de este modal no se deshabilita con
+          `eliminando` hoy -- el atrás tiene que comportarse igual que ese
+          botón, no más restrictivo. */}
       <Modal open={!!mEliminar} title="Eliminar turno" onClose={() => setMEliminar(null)} size="sm">
         <div className="flex flex-col gap-4">
           <div className="bg-red-50 border border-red-100 rounded-xl px-4 py-3 text-xs text-red-700">

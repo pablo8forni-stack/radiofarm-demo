@@ -42,7 +42,7 @@ export function ModalTransferencia({ open, farm, sedeOrigenId, catalogo, usuario
   const sedeOrigen = sedesActivas(catalogo).find((s) => s.id === sedeOrigenId) || { short: sedeOrigenId };
 
   return (
-    <Modal open={open} title={`Transferencia — ${farm?.nombre}`} onClose={onClose} size="sm">
+    <Modal open={open} title={`Transferencia — ${farm?.nombre}`} onClose={onClose} size="sm" bloqueadoCierre={enviando}>
       <div className="flex flex-col gap-4">
         {!disp.length ? (
           <p className="text-sm text-gray-400 text-center py-6">Sin stock disponible para transferir.</p>

@@ -449,7 +449,7 @@ export function TabResultadosCaptacion({ catalogo, usuario, esAdmin, onToast }) 
         />
       )}
 
-      <Modal open={!!mConfirmarFin} title="¿Finalizar seguimiento?" onClose={() => setMConfirmarFin(null)} size="sm">
+      <Modal open={!!mConfirmarFin} title="¿Finalizar seguimiento?" onClose={() => setMConfirmarFin(null)} size="sm" bloqueadoCierre={finalizando}>
         {mConfirmarFin && (
           <div className="flex flex-col gap-4">
             <p className="text-sm text-gray-600">
