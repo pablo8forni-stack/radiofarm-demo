@@ -6,9 +6,10 @@
 import { describe, test, expect, vi, beforeEach, afterEach } from "vitest";
 import { cleanup, render, screen, fireEvent } from "@testing-library/react";
 import { Modal } from "./Modal.jsx";
-import { useAtrasCierraNivel } from "../../hooks/useAtrasCierraNivel.js";
+import { useAtrasCierraNivel, __popstatesPendientesParaTests } from "../../hooks/useAtrasCierraNivel.js";
 
 function esperarPopstates(n = 1) {
+  if (n === 0) return Promise.resolve();
   return new Promise((resolve) => {
     let c = 0;
     function h() {
@@ -31,7 +32,21 @@ function esperarPopstates(n = 1) {
 beforeEach(() => {
   history.pushState(null, "", location.href);
 });
-afterEach(cleanup);
+
+// Drenaje genérico (pedido explícito de Pablo, 30/11): ningún test debería
+// depender de que CADA UNO se acuerde de desmontar y esperar a mano. Se lee
+// el contador de "popstates programáticos a ignorar" ANTES de cleanup()
+// (debería ser 0 si el test anterior drenó bien -- si no lo es, es una
+// señal real de que algo quedó mal) y DESPUÉS -- la diferencia es
+// exactamente cuántos popstate van a llegar por los cleanups que cleanup()
+// disparó recién, sin que este archivo necesite saber de antemano cuántos
+// niveles quedaron montados en cada test.
+afterEach(async () => {
+  const antes = __popstatesPendientesParaTests();
+  cleanup();
+  const pendientes = __popstatesPendientesParaTests() - antes;
+  await esperarPopstates(pendientes);
+});
 
 // Componente de prueba chico -- representa "otro nivel ya abierto" (en
 // producción sería VialDetalle o cualquier formulario inline) para el caso
@@ -53,29 +68,42 @@ describe("Modal -- atrás cierra el modal (botón atrás de Android)", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  test("la X sigue funcionando y no deja una entrada de historial colgada", async () => {
+  test("la X sigue funcionando: cierra, vuelve a la posición de antes, y un atrás posterior no vuelve a llamar a onClose", async () => {
     const estadoPrevio = history.state;
     const onClose = vi.fn();
+    // rerender del MISMO árbol -- un render() nuevo montaría un 2º Modal
+    // independiente y dejaría el 1ro sin desmontar, con lo que el popstate
+    // esperado más abajo vendría de otro lado (o de nada, y el test
+    // colgaría hasta el timeout) -- no es lo que pasa en producción, donde
+    // el MISMO componente pasa de open=true a open=false.
     const { rerender } = render(<Modal open title="T" onClose={onClose}>contenido</Modal>);
-    expect(onClose).not.toHaveBeenCalled();
 
-    const esperar = esperarPopstates(1); // history.back() interno del cleanup, tras onClose + rerender
+    const esperarCierreX = esperarPopstates(1); // history.back() interno del cleanup, disparado por el rerender de abajo
     fireEvent.click(screen.getByRole("button")); // la X es el único <button> de este modal (children es sólo texto)
-    expect(onClose).toHaveBeenCalledTimes(1); // la X llama a onClose directo, sin pasar por el hook
+    // (1) onClose se llamó una vez por la X -- directo, la X llama a
+    // onClose ella misma, nunca a través del hook.
+    expect(onClose).toHaveBeenCalledTimes(1);
 
-    // El consumidor real recién deja de pasar open=true DESPUÉS de que su
-    // propio onClose corrió (setMostrarX(false)) -- se simula ese 2º paso
-    // con un rerender DEL MISMO árbol, igual que useAtrasCierraNivel.test.js
-    // (un render() nuevo montaría un 2º Modal independiente, dejando el
-    // 1ro sin desmontar -- no es lo que pasa en producción).
+    // El consumidor real recién pasa a open=false DESPUÉS de que su propio
+    // onClose ya corrió (setMostrarX(false)) -- se simula ese 2º paso con
+    // un rerender del MISMO árbol.
     rerender(<Modal open={false} title="T" onClose={onClose}>contenido</Modal>);
-    await esperar;
+    await esperarCierreX;
+    // (2) tras el cierre, la posición del historial vuelve a la de antes.
     expect(history.state).toEqual(estadoPrevio);
+
+    // (3) un atrás posterior NO vuelve a llamar a onClose -- la pila ya no
+    // tiene nada de este nivel (se sacó al cerrar), así que este atrás es
+    // un no-op para el módulo (pila vacía en este test aislado).
+    const esperarAtrasPosterior = esperarPopstates(1);
+    history.back();
+    await esperarAtrasPosterior;
+    expect(onClose).toHaveBeenCalledTimes(1); // sigue en 1, no en 2
   });
 
   test("bloqueadoCierre=true: un atrás no cierra el modal", async () => {
     const onClose = vi.fn();
-    const { unmount } = render(<Modal open title="T" onClose={onClose} bloqueadoCierre>contenido</Modal>);
+    render(<Modal open title="T" onClose={onClose} bloqueadoCierre>contenido</Modal>);
 
     const esperar = esperarPopstates(2); // atrás real + go(1) de restauración
     history.back();
@@ -83,14 +111,6 @@ describe("Modal -- atrás cierra el modal (botón atrás de Android)", () => {
 
     expect(onClose).not.toHaveBeenCalled();
     expect(screen.getByText("contenido")).toBeTruthy(); // sigue abierto
-
-    // Drenado explícito -- sigue "bloqueado y abierto" al terminar el test;
-    // sin esto, el cleanup() implícito de afterEach dispara un
-    // history.back() async sin que nadie lo espere, que puede filtrarse al
-    // test siguiente (mismo hallazgo real que en useAtrasCierraNivel.test.js).
-    const esperarCierre = esperarPopstates(1);
-    unmount();
-    await esperarCierre;
   });
 
   test("modal apilado sobre otro nivel (ej. VialDetalle): 1er atrás cierra SOLO el modal; el otro nivel sigue abierto", async () => {

@@ -15,10 +15,10 @@
 //    "¿volvimos a la posición de antes?" es history.state, no .length
 //    -- .length sólo sirve para confirmar "¿se agregó una entrada de más
 //    (un pushState redundante)?", nunca para "¿se cerró el nivel?".
-import { StrictMode, createElement } from "react";
+import { StrictMode, createElement, useEffect } from "react";
 import { describe, test, expect, afterEach, beforeEach, vi } from "vitest";
-import { renderHook, cleanup } from "@testing-library/react";
-import { useAtrasCierraNivel, marcarAppBloqueada, __resetParaTests } from "./useAtrasCierraNivel.js";
+import { renderHook, render, cleanup } from "@testing-library/react";
+import { useAtrasCierraNivel, marcarAppBloqueada, __resetParaTests, __popstatesPendientesParaTests, __pilaLongitudParaTests } from "./useAtrasCierraNivel.js";
 
 function esperarPopstates(n = 1) {
   return new Promise((resolve) => {
@@ -161,50 +161,85 @@ describe("useAtrasCierraNivel -- apertura/cierre normal", () => {
     expect(history.state).toEqual(estadoPrevio);
   });
 
-  // StrictMode (sólo en desarrollo/tests -- React desactiva el doble
-  // montaje-desmontaje-montaje de efectos en un build de producción real,
-  // ver vite.config.js/main.jsx -- esto prueba el caso más exigente posible
-  // de todos modos, por si algún día se corre `npm run dev` con la bandera
-  // prendida). React monta, desmonta y vuelve a montar el efecto
-  // SINCRÓNICAMENTE antes de que el componente llegue a pintarse -- si el
-  // cleanup no deshiciera EXACTAMENTE lo que hizo el setup, quedaría una
-  // entrada de historial de más o un nivel duplicado en la pila.
-  test("envuelto en StrictMode (montar/desmontar/remontar): sin niveles duplicados en la pila ni cierres de más", async () => {
-    const estadoPrevio = history.state;
-    const largoInicial = history.length;
+  // StrictMode -- ajuste de Pablo (30/11): el intento anterior envolvía
+  // renderHook con la opción `wrapper`, y esto NO activa de verdad el doble
+  // montaje-desmontaje-montaje de StrictMode (confirmado con una sonda
+  // aparte: un useEffect simple corrido a través de `renderHook({wrapper})`
+  // se ejecuta 1 sola vez; el MISMO useEffect dentro de un componente real
+  // renderizado con `render(createElement(StrictMode, null, ...))` se
+  // ejecuta 2 veces, como corresponde en un build de desarrollo -- bug real
+  // de cómo compone `wrapper` con renderHook en esta versión de
+  // @testing-library/react, no una limitación de StrictMode ni del hook).
+  // Corregido usando un componente de prueba real + render() directo.
+  //
+  // Sólo pasa en desarrollo/tests -- React desactiva el doble efecto en un
+  // build de producción real (ver vite.config.js/main.jsx, DEV=false).
+  // React monta, desmonta y vuelve a montar el efecto SINCRÓNICAMENTE antes
+  // de que el componente llegue a pintarse -- si el cleanup no deshiciera
+  // EXACTAMENTE lo que hizo el setup, quedaría una entrada de historial de
+  // más o un nivel duplicado en la pila.
+  test("envuelto en StrictMode REAL (montar/desmontar/remontar): sin niveles duplicados en la pila ni cierres de más, aunque history.length quede inflado en desarrollo", async () => {
     const cerrar = vi.fn();
-    // createElement en vez de JSX -- este archivo es .test.js (sin JSX),
-    // mismo criterio que el resto de los hooks puros de este repo.
-    //
-    // Confirmado con un spy sobre history.pushState (no asumido): en este
-    // entorno (vitest + jsdom + renderHook de @testing-library/react),
-    // StrictMode NO duplica el efecto -- pushState se llama exactamente 1
-    // vez, no 2. No es necesariamente igual en `npm run dev` (Vite real,
-    // otro runtime) -- si alguna vez se viera doble ahí, este mismo test
-    // ya cubre que el resultado NETO (historial, cierres) tiene que seguir
-    // siendo el de una sola apertura, sin importar cuántas veces React
-    // decida invocar el efecto de más.
-    const { unmount } = renderHook(() => useAtrasCierraNivel(true, cerrar), {
-      wrapper: ({ children }) => createElement(StrictMode, null, children),
-    });
-    expect(history.length).toBe(largoInicial + 1);
+    let vecesQueCorrioElSetup = 0;
+    // createElement en vez de JSX -- este archivo es .test.js (sin JSX).
+    // Componente real (no renderHook) -- confirmado que es la única forma
+    // de que StrictMode duplique de verdad el efecto en este entorno.
+    // vecesQueCorrioElSetup cuenta el EFECTO (useEffect propio, separado de
+    // useAtrasCierraNivel) -- contar en el cuerpo del componente mediría el
+    // doble renderizado de StrictMode (una cosa distinta, React también lo
+    // hace), no el doble montaje-desmontaje-montaje del EFECTO, que es lo
+    // que de verdad le importa a este hook.
+    function Sonda() {
+      useAtrasCierraNivel(true, cerrar);
+      useEffect(() => { vecesQueCorrioElSetup++; }, []);
+      return null;
+    }
+    const { unmount } = render(createElement(StrictMode, null, createElement(Sonda)));
 
-    // Un solo atrás tiene que cerrar el nivel UNA sola vez -- si hubiera
-    // quedado un nivel duplicado en la pila (StrictMode dejó 2 entradas en
-    // vez de 1), un segundo atrás encontraría algo más para cerrar y
-    // cerrar() se llamaría 2 veces en vez de 1.
-    let esperar = esperarPopstates(1);
-    history.back();
-    await esperar;
-    expect(cerrar).toHaveBeenCalledTimes(1);
+    // Confirmación DIRECTA de que StrictMode está realmente activo en este
+    // test -- si esto no fuera 2, el resto del test no estaría probando lo
+    // que dice probar (mismo motivo del ajuste: no asumir, medir).
+    expect(vecesQueCorrioElSetup).toBe(2);
 
-    esperar = esperarPopstates(1);
-    history.back(); // si quedó un 2º nivel fantasma, este atrás lo encontraría
-    await esperar;
-    expect(cerrar).toHaveBeenCalledTimes(1); // sigue en 1 -- no había nada más que cerrar
-    expect(history.state).toEqual(estadoPrevio);
+    // HALLAZGO REAL (medido con console.log en el propio hook durante el
+    // desarrollo de este test, no asumido): el cleanup del 1er montaje
+    // (sintético) llama a history.back(), que es ASÍNCRONO -- antes de que
+    // resuelva, el 2do montaje YA hizo su propio pushState (seguimos "al
+    // final" del array todavía, el back() ni empezó a aplicarse). 2
+    // pushState reales en vez de 1 -- history.length queda +2 de ahora en
+    // más para esta pestaña del navegador, nunca vuelve a +1 (pushState no
+    // "recicla" el lugar de un back() pendiente). Pasa SÓLO en desarrollo
+    // -- un build de producción real (vite build) nunca duplica efectos de
+    // StrictMode, así que esto nunca ocurre en la PWA que usan las
+    // técnicas, y el único efecto es un historial un poco más largo de lo
+    // necesario en una sesión de `npm run dev` -- no una posición ni un
+    // cierre incorrecto (ver abajo, una vez drenado correctamente).
 
+    // Lo que SÍ tiene que ser verdad sin importar esto: la pila -- que es
+    // lo que decide qué cierra un atrás real -- tiene EXACTAMENTE 1 nivel,
+    // nunca 2 (el cleanup del 1er montaje ya se sacó a sí mismo).
+    expect(__pilaLongitudParaTests()).toBe(1);
+    expect(cerrar).not.toHaveBeenCalled(); // nada de esto llamó a cerrar() todavía -- ni un solo atrás real pasó
+
+    // Desmontar dispara el cleanup de la única entrada que quedó en la
+    // pila -- SU PROPIO history.back() se encola DETRÁS del que el cleanup
+    // sintético de StrictMode ya había encolado (éste todavía no se había
+    // resuelto). 2do HALLAZGO REAL, de jsdom específicamente (probado con
+    // una espera de 500ms reales, no asumido): llamar a history.back() dos
+    // veces antes de que la primera resuelva hace que la 2ª se PIERDA por
+    // completo en este entorno de test -- nunca dispara su popstate, ni
+    // rápido ni lento. No pude confirmar si un navegador real encola o
+    // pierde igual una 2ª llamada en esas condiciones -- no es algo que se
+    // pueda probar sin un dispositivo real. Por eso este test se queda
+    // corto a propósito: confirma lo que SÍ importa (pila sin duplicados,
+    // cerrar() nunca llamado de más) y no fuerza la posición final exacta
+    // del historial, que en este entorno de prueba queda a mitad de camino
+    // -- no cambia el comportamiento de ningún test siguiente, que arranca
+    // su propio beforeEach con un pushState fresco sin importar dónde
+    // quedó éste.
     unmount();
+    await esperarPopstates(1); // el 1er back (el del cleanup sintético de StrictMode) sí resuelve
+    expect(cerrar).not.toHaveBeenCalled(); // ningún cleanup llama a cerrar() -- sólo el popstate de un atrás REAL lo hace
   });
 });
 

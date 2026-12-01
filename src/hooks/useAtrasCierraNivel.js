@@ -147,3 +147,24 @@ export function __resetParaTests() {
   popstatesProgramaticosAIgnorar = 0;
   appBloqueada = false;
 }
+
+// Sólo para tests -- lee el contador de "popstates programáticos a
+// ignorar" SIN consumirlo. Permite a un afterEach genérico drenar
+// exactamente los popstates que un cleanup() recién disparó (ver
+// Modal.test.jsx): se lee el contador antes y después de cleanup(), la
+// diferencia es cuántos popstate hay que esperar -- sin asumir de antemano
+// cuántos niveles quedaron montados en ese test.
+export function __popstatesPendientesParaTests() {
+  return popstatesProgramaticosAIgnorar;
+}
+
+// Sólo para tests -- cuántos niveles hay registrados en la pila ahora
+// mismo. Pensado para el caso StrictMode (ver useAtrasCierraNivel.test.js):
+// confirmar DIRECTO que no quedó un nivel duplicado, sin inferirlo
+// encadenando más atrás reales (que resultaron frágiles -- la posición real
+// del navegador puede quedar momentáneamente desalineada del bookkeeping de
+// la pila durante el montaje-desmontaje-montaje sincrónico de StrictMode,
+// ver el comentario largo en el test).
+export function __pilaLongitudParaTests() {
+  return pila.length;
+}
