@@ -1,4 +1,15 @@
-export function Modal({ open, title, onClose, children, size = "md" }) {
+import { useAtrasCierraNivel } from "../../hooks/useAtrasCierraNivel.js";
+
+// bloqueadoCierre (botón atrás de Android, plan aprobado por Pablo
+// 30/11 -- Commit 2, sólo el mecanismo acá adentro, SIN cablearlo todavía
+// en ningún consumidor, eso es el Commit 2b): mientras es true, un atrás
+// no cierra el modal -- pensado para que cada uno de los 32 consumidores
+// de este componente pase su propio flag de guardado/envío ya existente
+// (enviando/guardando, ver el plan). Antes del `if (!open)` a propósito --
+// reglas de hooks, nunca se puede llamar un hook condicionalmente; el hook
+// mismo ya sabe no hacer nada mientras open sea false.
+export function Modal({ open, title, onClose, children, size = "md", bloqueadoCierre = false }) {
+  useAtrasCierraNivel(open, onClose, bloqueadoCierre);
   if (!open) return null;
   const w = { sm: "max-w-sm", md: "max-w-md", lg: "max-w-lg", xl: "max-w-2xl" };
   return (

@@ -12,6 +12,20 @@ import { useEffect, useRef } from "react";
 // un evento global del navegador -- necesita saber cuál es el nivel "de más
 // arriba" entre TODOS los que estén abiertos a la vez (ej. un modal de
 // anular sobre VialDetalle), no sólo el de la instancia que lo montó.
+//
+// Límite conocido, documentado a propósito (barrido de los 32 consumidores
+// de Modal.jsx + VialDetalle, Commit 2, 30/11 -- NINGÚN caso real hoy, pero
+// queda escrito para quien agregue uno nuevo): si un nivel HIJO y su nivel
+// PADRE se abrieran en el MISMO commit (los 2 montando por primera vez a la
+// vez, nunca uno vía un click posterior sobre el otro ya montado), React
+// corre los efectos de los hijos ANTES que los del padre -- el hijo
+// pushearía primero, el padre después, dejando al PADRE como tope de pila
+// (al revés de lo visual: el hijo está arriba en pantalla). Hoy esto no
+// pasa en ningún lugar del repo -- cada modal abre por un click explícito
+// DESPUÉS de que la pantalla/nivel que lo contiene ya está montado, nunca
+// en el mismo render. Si algún día se agrega un caso que viole esto, hay
+// que abrir ese nivel hijo en un efecto separado que corra DESPUÉS del
+// padre, o pasarle su apertura como callback desde el padre ya montado.
 const pila = [];
 
 // Contador de "popstates programáticos a ignorar" (ajuste obligatorio de
