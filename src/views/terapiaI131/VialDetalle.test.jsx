@@ -2,12 +2,74 @@
 // de extracciones a pedido (getDocs, una vez al abrir el detalle) -- nunca
 // confía en la ventana de "vigentes" del padre, que a propósito puede no
 // cubrirlo. Este archivo prueba justo esa separación.
-import { describe, test, expect, vi, afterEach } from "vitest";
+import { describe, test, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, cleanup, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { VialDetalle } from "./VialDetalle.jsx";
+import { Modal } from "../../components/ui/Modal.jsx";
+import { __popstatesPendientesParaTests, __resetParaTests } from "../../hooks/useAtrasCierraNivel.js";
 
-afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.useRealTimers(); });
+beforeEach(() => {
+  // __resetParaTests SIEMPRE, incondicional (hallazgo real de este
+  // archivo): cuando se desmontan 2 niveles anidados a la vez (VialDetalle
+  // + el formulario todavía abierto -- varios tests de ESTE archivo abren
+  // el form y nunca lo cierran, no era necesario antes del botón atrás),
+  // se encolan 2 history.back() casi en el mismo instante -- en jsdom, el
+  // 2do se pierde (nunca dispara su popstate, confirmado con una espera
+  // real de 500ms en otra ronda de esta sesión). Sin este reset, el
+  // contador de "popstates a ignorar" quedaría trabado en 1 para siempre,
+  // y el PRÓXIMO atrás real de OTRO test se ignoraría por error, en vez de
+  // cerrar lo que debía cerrar.
+  __resetParaTests();
+  // Mismo criterio que useAtrasCierraNivel.test.js/Modal.test.jsx -- un
+  // pushState real antes de cada test para que el puntero del navegador
+  // quede al final del array (back() nunca lo acorta, sólo pushState lo
+  // trunca-y-reconstruye).
+  history.pushState(null, "", location.href);
+});
+// Drenaje ACOTADO, mejor esfuerzo (no indefinido): a diferencia de
+// Modal.test.jsx/ModalAnularActa.test.jsx (que desmontan UN nivel por
+// vez), varios tests de este archivo dejan 2 niveles anidados abiertos al
+// terminar (VialDetalle + el formulario) -- cleanup() los desmonta a los
+// 2 juntos, encolando 2 history.back() casi simultáneos, y el 2do se
+// pierde en jsdom (ver comentario de beforeEach). Esperar sin límite a
+// que lleguen TODOS los pendientes podía colgar el test (hallazgo real)
+// -- se espera lo que llegue dentro de una ventana corta y se sigue, el
+// __resetParaTests() del próximo beforeEach ya deja todo limpio de
+// cualquier forma.
+afterEach(async () => {
+  const antes = __popstatesPendientesParaTests();
+  cleanup();
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+  const pendientes = __popstatesPendientesParaTests() - antes;
+  if (pendientes > 0) await esperarPopstatesAcotado(pendientes, 300);
+});
+
+function esperarPopstates(n = 1) {
+  return new Promise((resolve) => {
+    let c = 0;
+    function h() {
+      c++;
+      if (c >= n) {
+        window.removeEventListener("popstate", h);
+        resolve();
+      }
+    }
+    window.addEventListener("popstate", h);
+  });
+}
+function esperarPopstatesAcotado(n, msMax) {
+  return new Promise((resolve) => {
+    let c = 0;
+    const timer = setTimeout(() => { window.removeEventListener("popstate", h); resolve(); }, msMax);
+    function h() {
+      c++;
+      if (c >= n) { clearTimeout(timer); window.removeEventListener("popstate", h); resolve(); }
+    }
+    window.addEventListener("popstate", h);
+  });
+}
 
 // Input.jsx/Sel.jsx no asocian <label> con su control por htmlFor/id --
 // mismo hallazgo ya documentado en otros *.test.jsx de este repo.
@@ -818,5 +880,193 @@ describe("VialDetalle -- bug real: extracción sobre un vial SIN sedeNombre no m
     await waitFor(() => expect(mod.addActaI131Extraccion).toHaveBeenCalled());
     const payload = mod.addActaI131Extraccion.mock.calls[0][0];
     expect(payload.sedeNombre).toBe("FUESMEN Central");
+  });
+});
+
+// Botón atrás (Android, opción C, Commit 3, 30/11) -- VialDetalle como
+// nivel: useAtrasCierraNivel(true, onVolver, guardando). "Está montado =
+// está abierto" -- el cierre normal es el padre (TabStockViales)
+// desmontándolo, con o sin pasar por onVolver.
+describe("VialDetalle -- botón atrás: VialDetalle mismo como nivel", () => {
+  test("un atrás llama a onVolver, igual que el botón '← Volver' visible", async () => {
+    const onVolver = vi.fn();
+    render(<VialDetalle {...propsBase({ onVolver })} />);
+    await screen.findByText("I131-LOTE-1");
+
+    const esperar = esperarPopstates(1);
+    history.back();
+    await esperar;
+    expect(onVolver).toHaveBeenCalledTimes(1);
+  });
+
+  // Caso pedido explícitamente por Pablo: el padre puede desmontar
+  // VialDetalle por un motivo DISTINTO a "← Volver" -- ej. el vial
+  // desaparece de vigentes/decaidos por un snapshot nuevo (anulado,
+  // decayó, etc.) y TabStockViales deja de renderizar <VialDetalle/>. El
+  // cleanup del hook corre igual (mismo código que el cierre normal,
+  // diseño desde el Commit 1) -- sin llamar a onVolver (eso sólo lo hace
+  // un atrás REAL) y sin dejar una entrada de historial de más.
+  test("si el padre lo desmonta por otro motivo (no por onVolver, ej. el vial desaparece del listado) -- consume su entrada sin llamar a onVolver ni dejar historial de más", async () => {
+    const onVolver = vi.fn();
+    const estadoPrevio = history.state;
+    const largoInicial = history.length;
+    const { unmount } = render(<VialDetalle {...propsBase({ onVolver })} />);
+    await screen.findByText("I131-LOTE-1");
+    expect(history.length).toBe(largoInicial + 1);
+
+    const esperar = esperarPopstates(1); // history.back() interno del cleanup del desmontaje
+    unmount(); // simula TabStockViales dejando de renderizar <VialDetalle/> por su cuenta
+    await esperar;
+
+    expect(onVolver).not.toHaveBeenCalled();
+    expect(history.state).toEqual(estadoPrevio);
+  });
+});
+
+// Formulario "Nueva extracción" -- nivel PROPIO apilado SOBRE VialDetalle
+// (nace después, al abrirse). Mismo callback que ya usan la X y "Cancelar"
+// del formulario -- nunca uno nuevo.
+describe("VialDetalle -- botón atrás: formulario de extracción como nivel apilado", () => {
+  test("abrir el formulario empuja un 2do nivel; 1er atrás cierra SOLO el formulario; 2do atrás recién ahí llama a onVolver", async () => {
+    const user = userEvent.setup();
+    const onVolver = vi.fn();
+    render(<VialDetalle {...propsBase({ onVolver })} />);
+    await user.click(await screen.findByRole("button", { name: "+ Nueva extracción" }));
+    await screen.findByText("Nueva extracción");
+
+    let esperar = esperarPopstates(1);
+    history.back();
+    await esperar;
+    expect(screen.queryByText("Nueva extracción")).toBeNull(); // el form se cerró
+    expect(onVolver).not.toHaveBeenCalled(); // VialDetalle sigue abierto debajo
+
+    esperar = esperarPopstates(1);
+    history.back(); // 2do atrás -- ahora sí le toca a VialDetalle
+    await esperar;
+    expect(onVolver).toHaveBeenCalledTimes(1);
+  });
+
+  test("con guardando=true (guardarExtraccion todavía en vuelo) un atrás no cierra el formulario; al terminar con éxito, el formulario se cierra solo y el siguiente atrás ya le toca a VialDetalle", async () => {
+    const mod = await import("../../services/firestore/actas.js");
+    let resolverGuardar;
+    mod.addActaI131Extraccion.mockImplementation(() => new Promise((r) => { resolverGuardar = r; }));
+    const user = userEvent.setup();
+    const onVolver = vi.fn();
+    render(<VialDetalle {...propsBase({ onVolver })} />);
+    await user.click(await screen.findByRole("button", { name: "+ Nueva extracción" }));
+    await user.type(labelInput("mL extraídos"), "1");
+    await user.type(labelInput("Actividad medida (activímetro)"), "0.5");
+    await user.click(screen.getByText("Guardar extracción"));
+    await waitFor(() => expect(screen.getByText("Cancelar").disabled).toBe(true)); // guardando=true
+
+    let esperar = esperarPopstates(2); // atrás real + go(1) de restauración
+    history.back();
+    await esperar;
+    expect(screen.getByText(/Guardando\.\.\./)).toBeTruthy(); // sigue abierto, todavía guardando
+
+    // Resuelve el guardado exitosamente -- guardarExtraccion hace
+    // limpiarForm() + setMostrarForm(false) en la MISMA continuación async,
+    // sin otro await en el medio -- mismo commit que el finally que resetea
+    // guardando. No es un caso de "cierra A y abre B": sólo cierra el
+    // formulario, nada más se abre.
+    resolverGuardar();
+    await waitFor(() => expect(screen.queryByText("Nueva extracción")).toBeNull());
+    // El cierre del formulario (normal, por su propio cleanup al pasar
+    // abierto a false) encola SU PROPIO history.back() -- esperar sólo a
+    // que React termine de pintar (arriba) no espera a que ESE back()
+    // asiente. Si el atrás manual de abajo se encola antes de que ése
+    // resuelva, son 2 backs casi simultáneos -- mismo límite de jsdom ya
+    // documentado (el 2do se pierde) -- y el popstate que sí llega se
+    // confunde con el crédito de "ignorar" del primero, nunca le toca a
+    // VialDetalle. Hay que dejarlo asentar antes de mandar el atrás real.
+    if (__popstatesPendientesParaTests() > 0) await esperarPopstates(1);
+
+    esperar = esperarPopstates(1);
+    history.back(); // ya destrabado y cerrado -- le toca a VialDetalle
+    await esperar;
+    expect(onVolver).toHaveBeenCalledTimes(1);
+
+    mod.addActaI131Extraccion.mockImplementation(async () => {}); // deja el mock como lo esperan los demás tests del archivo
+  });
+});
+
+// Orden de la pila con un modal apilado ARRIBA de VialDetalle -- en
+// producción es ModalAnularActa, abierto por TabStockViales vía onAnular
+// (sobre el vial O sobre una extracción de la lista). Se usa <Modal/> real
+// acá en vez de levantar TabStockViales entero -- Modal.jsx ya usa el
+// mismo mecanismo (Commit 2), es el componente real que se apilaría.
+describe("VialDetalle -- botón atrás: orden de la pila con un modal apilado arriba (ej. ModalAnularActa vía onAnular)", () => {
+  test("VialDetalle abajo, modal arriba: 1er atrás cierra SOLO el modal; 2do atrás recién ahí llama a onVolver", async () => {
+    const onVolver = vi.fn();
+    const onCloseModal = vi.fn();
+    render(<VialDetalle {...propsBase({ onVolver })} />);
+    await screen.findByText("I131-LOTE-1");
+    render(<Modal open title="Anular acta" onClose={onCloseModal}>contenido</Modal>); // se abre DESPUÉS, por onAnular
+
+    let esperar = esperarPopstates(1);
+    history.back();
+    await esperar;
+    expect(onCloseModal).toHaveBeenCalledTimes(1);
+    expect(onVolver).not.toHaveBeenCalled();
+
+    esperar = esperarPopstates(1);
+    history.back();
+    await esperar;
+    expect(onVolver).toHaveBeenCalledTimes(1);
+  });
+
+  test("3 niveles -- VialDetalle, formulario abierto, y un modal arriba de todo (anular una extracción con el form todavía abierto): el atrás los cierra en orden inverso al que se abrieron", async () => {
+    const user = userEvent.setup();
+    const onVolver = vi.fn();
+    const onCloseModal = vi.fn();
+    render(<VialDetalle {...propsBase({ onVolver })} />);
+    await user.click(await screen.findByRole("button", { name: "+ Nueva extracción" }));
+    await screen.findByText("Nueva extracción");
+    render(<Modal open title="Anular acta" onClose={onCloseModal}>contenido</Modal>); // ej. "Anular" sobre una extracción de la lista, con el form todavía abierto
+
+    let esperar = esperarPopstates(1);
+    history.back();
+    await esperar;
+    expect(onCloseModal).toHaveBeenCalledTimes(1); // el modal, el más nuevo, cierra primero
+
+    esperar = esperarPopstates(1);
+    history.back();
+    await esperar;
+    expect(screen.queryByText("Nueva extracción")).toBeNull(); // el form, segundo
+    expect(onVolver).not.toHaveBeenCalled();
+
+    esperar = esperarPopstates(1);
+    history.back();
+    await esperar;
+    expect(onVolver).toHaveBeenCalledTimes(1); // VialDetalle, al final
+  });
+});
+
+// Identidad con la bandera (botón atrás, Commit 3) -- un test por caso: el
+// mecanismo del atrás no depende de flagOn para nada (ver useAtrasCierraNivel
+// en VialDetalle.jsx, llamado siempre, antes del early-return de cápsula),
+// así que tiene que funcionar igual en los 2 extremos del plan madre/hijo.
+describe("VialDetalle -- botón atrás: identidad con la bandera (un test por caso)", () => {
+  test("bandera APAGADA, vial legado -- un atrás llama a onVolver igual que siempre", async () => {
+    const onVolver = vi.fn();
+    render(<VialDetalle {...propsBase({ flagOn: false, vial: vial(), onVolver })} />); // vial() no manda forma -- legado
+    await screen.findByText("I131-LOTE-1");
+
+    const esperar = esperarPopstates(1);
+    history.back();
+    await esperar;
+    expect(onVolver).toHaveBeenCalledTimes(1);
+  });
+
+  test("bandera PRENDIDA, cápsula -- un atrás llama a onVolver igual (la rama de cápsula también pasa por el hook antes del early-return)", async () => {
+    const onVolver = vi.fn();
+    const capsulaVial = vial({ id: "c1", lote: "I131-CAPSULA-1", forma: "capsula", actividadCalibrada: 100, proveedor: "Lab", volumenInicial: undefined });
+    render(<VialDetalle {...propsBase({ flagOn: true, vial: capsulaVial, onVolver })} />);
+    await screen.findByText("I131-CAPSULA-1");
+
+    const esperar = esperarPopstates(1);
+    history.back();
+    await esperar;
+    expect(onVolver).toHaveBeenCalledTimes(1);
   });
 });

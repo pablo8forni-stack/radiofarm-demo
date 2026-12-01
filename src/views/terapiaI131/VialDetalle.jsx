@@ -11,6 +11,7 @@ import { CurvaDecaimiento } from "./CurvaDecaimiento.jsx";
 import { CATEGORIA_VIAL_LABEL, categoriaVial, esVialLegado, TIPO_LABEL_I131 } from "../../constants/tipoI131.js";
 import { mCiATextoMicroCi, microCiAMCi, pareceErrorDeUnidad, fmtOficialDosUnidades } from "../../helpers/unidadesI131.js";
 import { estadoCapsula } from "../../helpers/capsulaI131.js";
+import { useAtrasCierraNivel } from "../../hooks/useAtrasCierraNivel.js";
 
 const LINEA_VACIA = () => ({ vialId: "", ml: "" });
 
@@ -257,6 +258,30 @@ export function VialDetalle({ vial, estaDecaido, anulacionVial, todosLosViales, 
       setGuardando(false);
     }
   }
+
+  // Botón atrás (Android, opción C, Commit 3, 30/11) -- 2 niveles, en el
+  // orden en que se abren de verdad: VialDetalle primero (está montado =
+  // está abierto; el padre -- TabStockViales -- lo desmonta al volver,
+  // sea por "← Volver" O por cualquier otro motivo, ej. el vial
+  // desaparece de vigentes/decaidos por un snapshot -- el cleanup de este
+  // hook corre igual en los 2 casos, sin distinción, por diseño desde el
+  // Commit 1). onVolver es EXACTAMENTE el callback del botón visible,
+  // nunca un camino paralelo. `guardando` como 3er argumento (no sólo en
+  // el nivel del formulario, más abajo) -- defensivo: en el anidamiento
+  // normal, el nivel del formulario (apilado ARRIBA) ya bloquea el atrás
+  // mientras guarda, así que este nunca llega a evaluarse mientras tanto,
+  // pero pedido así explícitamente para no depender de esa única capa.
+  useAtrasCierraNivel(true, onVolver, guardando);
+  // Formulario de "Nueva extracción" -- nivel PROPIO, apilado SOBRE
+  // VialDetalle (nace después, cuando ya está montado). Mismo callback
+  // que ya usan la X y "Cancelar" del formulario (líneas 492/576) --
+  // nunca uno nuevo. Única cosa dentro de VialDetalle con su propio
+  // Cancelar/X deshabilitado por un guardado en curso -- el resto
+  // (lineas, actividadMedida, unidadActividadMedida, pacienteFicha, obs)
+  // es estado de FORMULARIO dentro de este mismo nivel, no niveles
+  // propios; extraccionesPropias/cargandoHistorialDecaido son carga de
+  // datos en segundo plano, sin ningún panel descartable que cerrar.
+  useAtrasCierraNivel(mostrarForm, () => { setMostrarForm(false); limpiarForm(); }, guardando);
 
   // Stock madre/hijo (Etapa 3b-1): una cápsula se muestra con SÓLO datos
   // de identificación + estado binario -- nunca el form de extracción, ni
