@@ -11,6 +11,7 @@ import { CurvaDecaimiento } from "./CurvaDecaimiento.jsx";
 import { CATEGORIA_VIAL_LABEL, categoriaVial, esVialLegado, TIPO_LABEL_I131 } from "../../constants/tipoI131.js";
 import { microCiAMCi, pareceErrorDeUnidad, fmtOficialDosUnidades } from "../../helpers/unidadesI131.js";
 import { estadoCapsula } from "../../helpers/capsulaI131.js";
+import { normalizarFicha } from "../../helpers/fichaPaciente.js";
 import { useAtrasCierraNivel } from "../../hooks/useAtrasCierraNivel.js";
 
 const LINEA_VACIA = () => ({ vialId: "", ml: "" });
@@ -184,6 +185,21 @@ export function VialDetalle({ vial, estaDecaido, anulacionVial, todosLosViales, 
   const actividadMedidaNum = parseFloat(actividadMedida) || 0;
   const actividadMedidaEnMCi = unidadActividadMedida === "uci" ? microCiAMCi(actividadMedidaNum) : actividadMedidaNum;
 
+  // Ficha de la extracción (Commit 2a "vínculo por ficha", 10/12, aprobado
+  // por Pablo) -- sigue OPCIONAL (vacía = sin error, se guarda sin el
+  // campo, igual que siempre), pero si se tipeó algo tiene que normalizar
+  // a sólo-dígitos (mismo criterio que fichaValida de las actas de dosis,
+  // normalizarFicha ya existe para eso, helpers/fichaPaciente.js) -- si no
+  // normaliza, error visible y Guardar BLOQUEADO hasta corregir o borrar
+  // (pedido explícito de Pablo, a diferencia de cualquier otro aviso de
+  // esta pantalla, que son todos no bloqueantes). Lo que se GUARDA es
+  // siempre el valor ya normalizado (ver guardarExtraccion), nunca el
+  // texto crudo tipeado -- así una extracción vieja con "45-21" y una
+  // nueva con "4521" quedan comparables para la búsqueda por ficha de
+  // TabPacientes.jsx.
+  const fichaNormalizada = pacienteFicha.trim() ? normalizarFicha(pacienteFicha) : null;
+  const fichaFormatoInvalido = pacienteFicha.trim() !== "" && fichaNormalizada == null;
+
   function agregarLinea() {
     setLineas((ls) => [...ls, LINEA_VACIA()]);
   }
@@ -226,7 +242,7 @@ export function VialDetalle({ vial, estaDecaido, anulacionVial, todosLosViales, 
 
   async function guardarExtraccion() {
     const validas = previaLineas.filter((l) => l.valido);
-    if (!validas.length || !actividadMedida) return;
+    if (!validas.length || !actividadMedida || fichaFormatoInvalido) return;
     setGuardando(true);
     try {
       await addActaI131Extraccion({
@@ -246,7 +262,7 @@ export function VialDetalle({ vial, estaDecaido, anulacionVial, todosLosViales, 
         desglosePorVial: validas.map((l) => l.desglose),
         actividadCalculada: actividadCalculadaTotal,
         actividadMedida: actividadMedidaEnMCi,
-        ...(pacienteFicha.trim() ? { pacienteFicha: pacienteFicha.trim() } : {}),
+        ...(fichaNormalizada ? { pacienteFicha: fichaNormalizada } : {}),
         usuarioNombre: usuario.nombre, usuarioEmail: usuario.email, observacion: obs.trim(),
       });
       onToast("Extracción registrada");
@@ -585,7 +601,12 @@ export function VialDetalle({ vial, estaDecaido, anulacionVial, todosLosViales, 
                 <span className="text-xs text-gray-400">= {actividadMedidaEnMCi} mCi</span>
               )}
             </div>
-            <Input label="N° de Ficha (opcional)" value={pacienteFicha} onChange={(e) => setPacienteFicha(e.target.value)} placeholder="4521" />
+            <div>
+              <Input label="N° de Ficha (opcional)" value={pacienteFicha} onChange={(e) => setPacienteFicha(e.target.value)} placeholder="4521" />
+              {fichaFormatoInvalido && (
+                <div className="text-xs text-red-600 mt-1">El N° de Ficha debe ser sólo números.</div>
+              )}
+            </div>
           </div>
           {hayLineaValida && actividadMedida && Math.abs(actividadMedidaEnMCi - actividadCalculadaTotal) > actividadCalculadaTotal * 0.15 && (
             <div className="text-sm text-amber-700 font-semibold bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
@@ -599,7 +620,7 @@ export function VialDetalle({ vial, estaDecaido, anulacionVial, todosLosViales, 
 
           <div className="flex gap-2 justify-end">
             <Btn variant="outline" onClick={() => { setMostrarForm(false); limpiarForm(); }} disabled={guardando}>Cancelar</Btn>
-            <Btn onClick={guardarExtraccion} disabled={guardando || !hayLineaValida || hayLineaIncompleta || !actividadMedida}>
+            <Btn onClick={guardarExtraccion} disabled={guardando || !hayLineaValida || hayLineaIncompleta || !actividadMedida || fichaFormatoInvalido}>
               {guardando ? "Guardando..." : "Guardar extracción"}
             </Btn>
           </div>

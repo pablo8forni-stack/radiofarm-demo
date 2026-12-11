@@ -264,6 +264,63 @@ describe("VialDetalle -- extracciones en mCi + µCi juntos (Commit 1, punto 2)",
   });
 });
 
+// Commit 2a "vínculo por ficha" (10/12, aprobado por Pablo) -- punto 1:
+// pacienteFicha pasa a validar/normalizar con el mismo criterio que
+// normalizarFicha (helpers/fichaPaciente.js, ya usado por fichaValida del
+// lado servidor para las dosis). Sigue OPCIONAL (vacía = sin error); a
+// diferencia de cualquier otro aviso de esta pantalla (todos no
+// bloqueantes), un formato inválido SÍ bloquea Guardar hasta corregir o
+// borrar -- pedido explícito de Pablo.
+describe("VialDetalle -- N° de Ficha: formato/normalización (Commit 2a, punto 1)", () => {
+  async function completarCamposObligatorios(user) {
+    await user.click(await screen.findByRole("button", { name: "+ Nueva extracción" }));
+    await user.type(labelInput("mL extraídos"), "1");
+    await user.type(labelInput("Actividad medida (activímetro)"), "50");
+  }
+
+  test("ficha vacía -- sin error, Guardar habilitado, se guarda sin el campo", async () => {
+    const user = userEvent.setup();
+    const mod = await import("../../services/firestore/actas.js");
+    render(<VialDetalle {...propsBase({ vial: vial({ actividadCalibrada: 1000, volumenInicial: 10 }) })} />);
+    await completarCamposObligatorios(user);
+    expect(screen.queryByText("El N° de Ficha debe ser sólo números.")).toBeNull();
+    expect(screen.getByRole("button", { name: "Guardar extracción" }).disabled).toBe(false);
+
+    await user.click(screen.getByRole("button", { name: "Guardar extracción" }));
+    await waitFor(() => expect(mod.addActaI131Extraccion).toHaveBeenCalled());
+    expect("pacienteFicha" in mod.addActaI131Extraccion.mock.calls[0][0]).toBe(false);
+  });
+
+  test("ficha con letras -- error visible y Guardar BLOQUEADO hasta corregir", async () => {
+    const user = userEvent.setup();
+    render(<VialDetalle {...propsBase({ vial: vial({ actividadCalibrada: 1000, volumenInicial: 10 }) })} />);
+    await completarCamposObligatorios(user);
+    await user.type(labelInput("N° de Ficha (opcional)"), "abc");
+
+    expect(await screen.findByText("El N° de Ficha debe ser sólo números.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Guardar extracción" }).disabled).toBe(true);
+
+    // Corrige -- el error desaparece y Guardar vuelve a habilitarse.
+    await user.clear(labelInput("N° de Ficha (opcional)"));
+    await user.type(labelInput("N° de Ficha (opcional)"), "4521");
+    expect(screen.queryByText("El N° de Ficha debe ser sólo números.")).toBeNull();
+    expect(screen.getByRole("button", { name: "Guardar extracción" }).disabled).toBe(false);
+  });
+
+  test("ficha con separadores ('45-21') -- se normaliza y se guarda SIN separadores ('4521')", async () => {
+    const user = userEvent.setup();
+    const mod = await import("../../services/firestore/actas.js");
+    render(<VialDetalle {...propsBase({ vial: vial({ actividadCalibrada: 1000, volumenInicial: 10 }) })} />);
+    await completarCamposObligatorios(user);
+    await user.type(labelInput("N° de Ficha (opcional)"), "45-21");
+    expect(screen.queryByText("El N° de Ficha debe ser sólo números.")).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Guardar extracción" }));
+    await waitFor(() => expect(mod.addActaI131Extraccion).toHaveBeenCalled());
+    expect(mod.addActaI131Extraccion.mock.calls[0][0].pacienteFicha).toBe("4521");
+  });
+});
+
 describe("VialDetalle -- selector de unidad de 'Actividad medida' (25/11)", () => {
   const AHORA = new Date("2026-08-01T10:00:00");
 

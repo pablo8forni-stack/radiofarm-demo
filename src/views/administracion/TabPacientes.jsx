@@ -35,7 +35,7 @@ import { listenMibgLotes, administrarMibgTransaction, administrarLutecioTransact
 import { useLotesDisponibles } from "../../hooks/useLotesDisponibles.js";
 import { useActasDesdeFecha } from "../../hooks/useActasDesdeFecha.js";
 import { useAhoraAlVolverVisible } from "../../hooks/useAhoraAlVolverVisible.js";
-import { aFecha, estaDecaidaExtraccion, fechaMenosMargenDias } from "../../helpers/decaimientoI131.js";
+import { aFecha, estaDecaidaExtraccion, fechaMenosMargenDias, diasTranscurridos } from "../../helpers/decaimientoI131.js";
 import { pareceErrorDeUnidad, fmtOficialDosUnidades } from "../../helpers/unidadesI131.js";
 import { vialMadreHijoHabilitada } from "../../helpers/flags.js";
 import { estadoCapsula, calcularCapsulaOficial, fechaCapsulaEsFutura, siguienteIntentoCapsula } from "../../helpers/capsulaI131.js";
@@ -55,6 +55,21 @@ function tsMillis(fecha) {
   if (!fecha) return 0;
   const d = typeof fecha?.toDate === "function" ? fecha.toDate() : new Date(fecha);
   return Number.isNaN(d.getTime()) ? 0 : d.getTime();
+}
+
+// buscarExtraccionesPorFicha (Commit 2a "vínculo por ficha", 10/12,
+// aprobado por Pablo) -- PURA y reutilizable a propósito, pensada para el
+// futuro Commit 2b (captación/centellograma): no sabe nada de madre/hijo,
+// de tipo de dosis, ni de decaimiento -- sólo recibe una lista ya filtrada
+// de candidatas (sede, no anuladas, no ya vinculadas, no preparaciones de
+// hijo ni usos de cápsula -- ver extraccionesCandidatas) y una ficha ya
+// normalizada, y compara normalizarFicha() de LOS 2 LADOS (punto 6 del
+// plan): una extracción vieja guardada con separadores ("45-21", antes de
+// este commit pacienteFicha no se normalizaba al guardar) tiene que seguir
+// coincidiendo con una ficha nueva tipeada "4521".
+function buscarExtraccionesPorFicha(candidatas, fichaNormalizadaBuscada) {
+  if (!fichaNormalizadaBuscada) return [];
+  return candidatas.filter((e) => normalizarFicha(e.pacienteFicha) === fichaNormalizadaBuscada);
 }
 
 // Componentes LOCALES (no toISOString(), que convierte a UTC y desfasa la
@@ -219,6 +234,21 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
   // apenas fichaNro cambia (ver onChange más abajo), así nunca queda un
   // error viejo pegado a un valor ya distinto.
   const [fichaEstado, setFichaEstado] = useState(null);
+  // fichaParaMatchExtraccion (Commit 2a, 10/12) -- ficha YA normalizada al
+  // último blur del campo (null si está vacía o con formato inválido), NO
+  // en cada tecla (mismo criterio que fichaEstado/chequearFicha, pedido
+  // explícito de Pablo: "igual que la verificación de fichasUsadas"). A
+  // diferencia de fichaEstado, esto no dispara ninguna lectura a Firestore
+  // -- es sólo la base para buscar en extraccionesCandidatas, ya en
+  // memoria -- pero se mantiene en su propio estado (no se deriva
+  // directo de fichaNro) para que la propuesta sólo recalcule al blur,
+  // no mientras se sigue tipeando.
+  const [fichaParaMatchExtraccion, setFichaParaMatchExtraccion] = useState(null);
+  // Id de la extracción que la técnica ya descartó con "No" en la propuesta
+  // de 1 sola coincidencia -- evita que la misma propuesta vuelva a
+  // aparecer sola en cada render mientras la ficha no cambie. Se limpia
+  // junto con fichaParaMatchExtraccion (mismos lugares).
+  const [propuestaFichaDescartada, setPropuestaFichaDescartada] = useState(null);
   // Guard de secuencia para resolverYSetFichaEstado (ver esa función) --
   // sólo el resultado de la llamada MÁS RECIENTE puede escribir estado; una
   // respuesta tardía de una llamada vieja (con otra ficha) se descarta.
@@ -416,6 +446,18 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
   // nueva e independiente, no vale la pena la misma mecánica de "volver
   // a lo que había antes".
   const [capsulaElegida, setCapsulaElegida] = useState("");
+  // fichaDeVinculoPorFicha (Commit 2a, 10/12, punto 3 de la revisión de
+  // Pablo) -- la ficha (ya normalizada) que estaba tipeada en el momento en
+  // que la técnica confirmó una propuesta de vínculo por ficha (null si
+  // extraccionVinculada no viene de ahí, o todavía no hay ninguna). Si
+  // DESPUÉS cambia el campo de ficha sin que la técnica haya tocado el
+  // vínculo a mano, queda desactualizado -- ver vinculoPorFichaDesactualizado
+  // más abajo, que SÍ reacciona tecla por tecla (es sólo una comparación de
+  // 2 strings ya en memoria, no dispara ninguna búsqueda nueva, así que no
+  // aplica la restricción de "sólo on-blur" del punto 2). Se limpia al
+  // elegir manualmente del <Sel> (la técnica ya decidió algo nuevo a
+  // propósito) y en limpiarForm().
+  const [fichaDeVinculoPorFicha, setFichaDeVinculoPorFicha] = useState(null);
   // Respaldo de la extracción elegida antes de borrarla al tildar "cápsula
   // sellada" -- se restaura al destildar SOLO si sigue disponible (nadie la
   // vinculó a otra dosis mientras tanto). Ref, no state: no debe
@@ -542,6 +584,15 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
     setAtrasoDetectado(!!hayAtrasoReal);
   }
   function chequearFicha() {
+    // Commit 2a (10/12) -- misma ficha, mismo momento (blur), pero esto NO
+    // dispara ninguna lectura: sólo recalcula la base en memoria para la
+    // propuesta de "Extracción relacionada" por ficha (ver
+    // coincidenciasPorFicha). Sin gatear por tipoI131Actual.requiereExtraccion
+    // ACÁ -- ese gateo vive en coincidenciasPorFicha (punto 8 del plan),
+    // porque la técnica puede completar la ficha ANTES de elegir el tipo de
+    // registro.
+    setFichaParaMatchExtraccion(normalizarFicha(fichaNro));
+    setPropuestaFichaDescartada(null);
     return resolverYSetFichaEstado(sedeId, fichaNro);
   }
 
@@ -863,7 +914,7 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
   }
 
   function limpiarForm() {
-    setFichaNro(""); setFichaEstado(null); setNombre(""); setDni(""); setPeso(""); setTalla(""); setEstudio(""); setEstudioOtro(""); setAvisoEstudioQR(null); setMci(""); setFarmId(""); setLote(""); setObs("");
+    setFichaNro(""); setFichaEstado(null); setFichaParaMatchExtraccion(null); setPropuestaFichaDescartada(null); setFichaDeVinculoPorFicha(null); setNombre(""); setDni(""); setPeso(""); setTalla(""); setEstudio(""); setEstudioOtro(""); setAvisoEstudioQR(null); setMci(""); setFarmId(""); setLote(""); setObs("");
     setSitioInyeccion(""); setSitioInyeccionOtro(""); setPermiteSitioNR(false);
     setReemplazaA(null);
     setMostrarIsotopo(false); setIsotopoId("tc99m"); setMedicoResponsable("");
@@ -1037,11 +1088,19 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
   // mismo) y reaparecería en este picker. El camino correcto para
   // re-vincularlo es anular el uso (D17 ya lo exige) y recargar la dosis
   // con "Cápsula de stock" (abajo), no desde este picker viejo.
+  // extraccionesCandidatas (Commit 2a, 10/12) -- los mismos 4 filtros de
+  // siempre de extraccionesDisponibles, PERO sin el de decaídas: factorizado
+  // para reusar en el match por ficha, donde Pablo pidió explícitamente NO
+  // aplicar ese filtro (si la ficha coincide, se propone igual aunque esté
+  // decaída -- ver el aviso no bloqueante más abajo).
+  const extraccionesCandidatas = useMemo(() => {
+    return extraccionesI131.filter((e) => !e.hijoId && e.usoCapsulaDe == null && !anulaciones.has(e.id) && !extraccionesYaVinculadasIds.has(e.id));
+  }, [extraccionesI131, anulaciones, extraccionesYaVinculadasIds]);
   const extraccionesDisponibles = useMemo(() => {
-    return extraccionesI131
-      .filter((e) => !e.hijoId && e.usoCapsulaDe == null && !anulaciones.has(e.id) && !extraccionesYaVinculadasIds.has(e.id) && !estaDecaidaExtraccion(e, ahoraVinculaciones))
+    return extraccionesCandidatas
+      .filter((e) => !estaDecaidaExtraccion(e, ahoraVinculaciones))
       .sort((a, b) => tsMillis(b.fecha) - tsMillis(a.fecha));
-  }, [extraccionesI131, anulaciones, extraccionesYaVinculadasIds, ahoraVinculaciones]);
+  }, [extraccionesCandidatas, ahoraVinculaciones]);
   // "Cápsula de stock" (Etapa B3, 29/11) -- 3ª opción XOR, detrás de
   // vialMadreHijoHabilitada(). forma 'capsula', sin anular, disponible
   // (estadoCapsula -- ningún uso activo), de ESTA sede (vialesI131 ya
@@ -1082,6 +1141,47 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
     const actividad = e.actividadMedida ?? e.actividadCalculada ?? 0;
     return `${lotes} · ${actividad.toFixed(2)} mCi medido · ${fmtTs(e.fecha)}`;
   }
+
+  // coincidenciasPorFicha (Commit 2a "vínculo por ficha", 10/12, aprobado
+  // por Pablo) -- gateado por tipoI131Actual.requiereExtraccion (punto 8:
+  // sólo ablativa/dosis/dosis_barrido usan "Extracción relacionada"; sin
+  // esto, completar la ficha de una Captación propondría igual porque
+  // fichaParaMatchExtraccion no sabe nada del tipo elegido). Sobre
+  // extraccionesCandidatas (SIN el filtro de decaídas, pedido explícito de
+  // Pablo) -- una extracción decaída que coincide por ficha se propone
+  // igual, con su propio aviso (ver JSX).
+  const coincidenciasPorFicha = useMemo(() => {
+    if (!tipoI131Actual.requiereExtraccion || !fichaParaMatchExtraccion) return [];
+    return buscarExtraccionesPorFicha(extraccionesCandidatas, fichaParaMatchExtraccion);
+  }, [tipoI131Actual.requiereExtraccion, fichaParaMatchExtraccion, extraccionesCandidatas]);
+  // Propuesta de 1 sola coincidencia: no se muestra si ya está vinculada
+  // (la técnica ya confirmó, o la eligió manualmente igual) ni si ya la
+  // descartó con "No" para esta misma ficha.
+  const propuestaFichaUnica = coincidenciasPorFicha.length === 1 && coincidenciasPorFicha[0].id !== extraccionVinculada && coincidenciasPorFicha[0].id !== propuestaFichaDescartada
+    ? coincidenciasPorFicha[0]
+    : null;
+  // Qué vínculo (de los 3, XOR) está activo ahora mismo, en texto -- para
+  // avisar explícito si "Vincular" lo va a reemplazar (punto 2 de la
+  // revisión de Pablo: "nunca en silencio"). null = nada elegido todavía.
+  function descripcionVinculoActual() {
+    if (sinExtraccionVial) return "la cápsula sellada ya tildada";
+    if (capsulaElegida) return "la cápsula de stock ya elegida";
+    if (extraccionVinculada) return "la extracción ya elegida en el picker";
+    return null;
+  }
+  function vincularPropuestaFicha(e) {
+    setExtraccionVinculada(e.id);
+    setSinExtraccionVial(false);
+    setCapsulaElegida("");
+    setFichaDeVinculoPorFicha(fichaParaMatchExtraccion);
+  }
+  // Punto 3 de la revisión de Pablo -- si cambió la ficha DESPUÉS de
+  // confirmar un vínculo por ficha (y la técnica no tocó el picker a mano
+  // desde entonces), el vínculo activo puede ya no corresponder a la ficha
+  // en pantalla. Se compara contra normalizarFicha(fichaNro) EN VIVO (no
+  // fichaParaMatchExtraccion, que sólo se actualiza al blur) -- esto es
+  // sólo una comparación de 2 strings, no dispara ninguna búsqueda nueva.
+  const vinculoPorFichaDesactualizado = !!extraccionVinculada && fichaDeVinculoPorFicha != null && normalizarFicha(fichaNro) !== fichaDeVinculoPorFicha;
 
   // Punto 4 (Commit 1 "relación dosis I-131 ↔ extracción", 10/12, aprobado
   // por Pablo) -- aviso NO BLOQUEANTE si la extracción elegida en
@@ -1967,7 +2067,7 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <Input
               label="N° de Ficha" value={fichaNro}
-              onChange={(e) => { setFichaNro(e.target.value); setFichaEstado(null); }}
+              onChange={(e) => { setFichaNro(e.target.value); setFichaEstado(null); setFichaParaMatchExtraccion(null); setPropuestaFichaDescartada(null); }}
               onBlur={chequearFicha}
               // Selecciona todo al enfocar: el valor ya viene precargado
               // (sugerencia, dato del QR, o reintento post-anulación, ver
@@ -2216,6 +2316,51 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
                 firestore.rules#vinculoExtraccionI131Valido. */}
             {esI131 && tipoI131Actual.requiereExtraccion && (
               <div className="sm:col-span-2 flex flex-col gap-2">
+                {/* Commit 2a "vínculo por ficha" (10/12, aprobado por
+                    Pablo) -- 1 sola coincidencia: SIEMPRE pide confirmación
+                    explícita, nunca vincula sola ("nunca vincular en
+                    silencio", pedido de Pablo). Aviso de decaída (punto 4
+                    de los ajustes) NO bloquea la propuesta, sólo informa. */}
+                {propuestaFichaUnica && (
+                  <div className="text-sm text-blue-700 bg-blue-50 border border-blue-100 rounded-lg px-3 py-2 flex flex-col gap-2">
+                    <div>Encontré una extracción con la ficha {fichaParaMatchExtraccion}: <span className="font-semibold">{etiquetaExtraccion(propuestaFichaUnica)}</span>. ¿Vincularla?</div>
+                    {estaDecaidaExtraccion(propuestaFichaUnica, ahoraVinculaciones) && (
+                      <div className="text-amber-700 font-semibold">Decaída por debajo de 0,5 mCi -- se hizo hace {Math.round(diasTranscurridos(propuestaFichaUnica.fecha, ahoraVinculaciones))} día{Math.round(diasTranscurridos(propuestaFichaUnica.fecha, ahoraVinculaciones)) !== 1 ? "s" : ""}.</div>
+                    )}
+                    {/* Punto 2 de la revisión de Pablo: "Vincular" nunca
+                        reemplaza en silencio -- si ya había algo elegido
+                        (manual o una propuesta anterior confirmada), se
+                        avisa ACÁ, antes del click, no después. */}
+                    {descripcionVinculoActual() && (
+                      <div className="text-amber-700 font-semibold">Si confirmás, esto reemplaza {descripcionVinculoActual()} -- nunca queda más de una vinculación activa a la vez.</div>
+                    )}
+                    <div className="flex gap-2">
+                      <Btn size="sm" onClick={() => vincularPropuestaFicha(propuestaFichaUnica)}>Vincular</Btn>
+                      <Btn size="sm" variant="outline" onClick={() => setPropuestaFichaDescartada(propuestaFichaUnica.id)}>No</Btn>
+                    </div>
+                  </div>
+                )}
+                {/* Varias coincidencias: bloque separado para elegir, SIN
+                    tocar las opciones del <Sel> de abajo (decisión de
+                    Pablo -- ajuste 1 de la aprobación del plan). */}
+                {coincidenciasPorFicha.length > 1 && (
+                  <div className="text-sm text-blue-700 bg-blue-50 border border-blue-100 rounded-lg px-3 py-2 flex flex-col gap-2">
+                    <div>Hay {coincidenciasPorFicha.length} extracciones con la ficha {fichaParaMatchExtraccion} -- elegí la correcta:</div>
+                    {descripcionVinculoActual() && (
+                      <div className="text-amber-700 font-semibold">Elegir cualquiera reemplaza {descripcionVinculoActual()}.</div>
+                    )}
+                    {coincidenciasPorFicha.map((e) => {
+                      const decaida = estaDecaidaExtraccion(e, ahoraVinculaciones);
+                      const dias = Math.round(diasTranscurridos(e.fecha, ahoraVinculaciones));
+                      return (
+                        <div key={e.id} className="flex items-center justify-between gap-2">
+                          <span>{etiquetaExtraccion(e)}{decaida ? ` -- decaída, hace ${dias} día${dias !== 1 ? "s" : ""}` : ""}</span>
+                          <Btn size="sm" onClick={() => vincularPropuestaFicha(e)}>Vincular</Btn>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
                 <Sel
                   label="Extracción relacionada" value={extraccionVinculada}
                   // disabled SOLO con el checkbox (29/11, Etapa B3,
@@ -2230,6 +2375,10 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
                   onChange={(e) => {
                     const id = e.target.value;
                     setExtraccionVinculada(id);
+                    // Elección manual (Commit 2a, punto 3) -- la técnica
+                    // decidió algo a propósito, ya no corresponde seguir
+                    // comparando contra una ficha de una propuesta vieja.
+                    setFichaDeVinculoPorFicha(null);
                     if (id) { setSinExtraccionVial(false); setCapsulaElegida(""); }
                     // D13 del picker VIEJO (3b-2b) -- ELIMINADO (Etapa B4):
                     // extraccionesDisponibles ya no incluye ningún
@@ -2243,6 +2392,14 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
                     <option key={e.id} value={e.id}>{etiquetaExtraccion(e)}</option>
                   ))}
                 </Sel>
+                {/* Punto 3 de la revisión de Pablo -- la ficha cambió
+                    DESPUÉS de confirmar este vínculo por ficha, y la
+                    técnica no lo tocó a mano desde entonces: puede ya no
+                    corresponder. NO se limpia solo (sería otra forma de
+                    actuar en silencio) -- sólo avisa, la técnica decide. */}
+                {vinculoPorFichaDesactualizado && (
+                  <p className="text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">La ficha cambió desde que vinculaste esta extracción por ficha -- revisá que siga correspondiendo, o elegí otra.</p>
+                )}
                 {/* Punto 1 (Commit 1, 10/12) -- mismo patrón que el aviso de
                     MIBG (más abajo, "No hay lotes de MIBG disponibles...")
                     para el caso vacío: hoy no había NINGÚN aviso acá, la

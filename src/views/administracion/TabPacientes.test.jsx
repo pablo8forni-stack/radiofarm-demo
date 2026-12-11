@@ -3360,3 +3360,247 @@ describe("TabPacientes -- Commit 1 (10/12), punto 5: lote vinculado de Dosis de 
     expect(screen.queryByText("Lote: NUNCA-DEBERIA-VERSE")).toBeNull();
   });
 });
+
+// Commit 2a "vínculo por ficha" (10/12, aprobado por Pablo) -- al perder el
+// foco del campo N° de Ficha (mismo disparador que la verificación de
+// fichasUsadas, NUNCA tecla por tecla), si hay extracciones candidatas
+// (mismos 4 filtros de extraccionesDisponibles, SIN el de decaídas) con esa
+// misma ficha, se propone vincularlas -- la técnica SIEMPRE confirma
+// explícito (nunca automático). Gateado por tipoI131Actual.requiereExtraccion
+// (ablativa/dosis/dosis_barrido).
+describe("TabPacientes -- Commit 2a (10/12): propuesta de vínculo por ficha en Extracción relacionada", () => {
+  function extraccionFicha(overrides = {}) {
+    return { id: "ex1", tipo: "i131_extraccion", fecha: new Date(), actividadMedida: 50, actividadCalculada: 50, viales: [], pacienteFicha: "4521", ...overrides };
+  }
+  async function abrirPickerYTiparFicha(user, ficha, tipo = "ablativa") {
+    render(<TabPacientes catalogo={catalogo} usuario={usuarioConAccesoI131} esAdmin={false} onToast={vi.fn()} nav={null} />);
+    await user.click(await screen.findByText("+ Manual"));
+    await user.click(screen.getByText("¿Es un caso distinto a Tc-99m?"));
+    await user.selectOptions(labelInput("Isótopo"), "i131");
+    await user.selectOptions(labelInput("Tipo de registro"), tipo);
+    const fichaInput = labelInput("N° de Ficha");
+    await user.type(fichaInput, ficha);
+    fichaInput.blur();
+  }
+  afterEach(() => { actasI131PorTipo = {}; actasI131Callbacks = {}; anulacionesParaTest = []; });
+
+  test("0 coincidencias -- no aparece ningún aviso (ni propuesta, ni 'no hay extracción con esa ficha')", async () => {
+    // No importa que fichaEstado quede "verificando" (ese chequeo usa una
+    // promesa deferida en este archivo, resolverFichaIntentoDeferido, que
+    // sólo se resuelve a mano en los tests que la necesitan) -- la
+    // propuesta por ficha de este commit es SÍNCRONA (fichaParaMatchExtraccion
+    // se fija antes del await en chequearFicha), no depende de esa promesa.
+    const user = userEvent.setup();
+    await abrirPickerYTiparFicha(user, "4521");
+    expect(screen.queryByText(/Encontré una extracción con la ficha/)).toBeNull();
+    expect(screen.queryByText(/extracciones con la ficha/)).toBeNull();
+    expect(screen.queryByText(/no hay.*extracci[oó]n.*ficha/i)).toBeNull();
+  });
+
+  test("1 coincidencia -- propone con Vincular/No; 'Vincular' fija la extracción en el picker y la propuesta desaparece", async () => {
+    actasI131PorTipo.i131_extraccion = [extraccionFicha({ id: "ex1", pacienteFicha: "4521" })];
+    const user = userEvent.setup();
+    await abrirPickerYTiparFicha(user, "4521");
+    expect(await screen.findByText(/Encontré una extracción con la ficha 4521/)).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "Vincular" }));
+    expect(labelInput("Extracción relacionada").value).toBe("ex1");
+    expect(screen.queryByText(/Encontré una extracción con la ficha/)).toBeNull();
+  });
+
+  test("1 coincidencia -- 'No' la descarta: no vincula nada y no vuelve a proponerse para esa misma ficha", async () => {
+    actasI131PorTipo.i131_extraccion = [extraccionFicha({ id: "ex1", pacienteFicha: "4521" })];
+    const user = userEvent.setup();
+    await abrirPickerYTiparFicha(user, "4521");
+    await screen.findByText(/Encontré una extracción con la ficha 4521/);
+
+    await user.click(screen.getByRole("button", { name: "No" }));
+    expect(screen.queryByText(/Encontré una extracción con la ficha/)).toBeNull();
+    expect(labelInput("Extracción relacionada").value).toBe("");
+  });
+
+  test("varias coincidencias -- bloque separado para elegir, SIN acotar las opciones del picker existente", async () => {
+    actasI131PorTipo.i131_extraccion = [
+      extraccionFicha({ id: "ex1", pacienteFicha: "4521", fecha: new Date(Date.now() - 1000) }),
+      extraccionFicha({ id: "ex2", pacienteFicha: "4521", fecha: new Date() }),
+    ];
+    const user = userEvent.setup();
+    await abrirPickerYTiparFicha(user, "4521");
+    expect(await screen.findByText(/Hay 2 extracciones con la ficha 4521/)).toBeTruthy();
+
+    const opciones = Array.from(labelInput("Extracción relacionada").querySelectorAll("option")).map((o) => o.value);
+    expect(opciones).toContain("ex1");
+    expect(opciones).toContain("ex2"); // el <Sel> sigue intacto, nunca se acota
+
+    const botonesVincular = screen.getAllByRole("button", { name: "Vincular" });
+    expect(botonesVincular.length).toBe(2);
+    await user.click(botonesVincular[0]);
+    expect(labelInput("Extracción relacionada").value).not.toBe("");
+  });
+
+  test("coincidencia decaída -- se propone igual, con aviso de días (a diferencia del picker normal, que la oculta)", async () => {
+    actasI131PorTipo.i131_extraccion = [extraccionFicha({
+      id: "ex-decaida", pacienteFicha: "4521", actividadMedida: 2, actividadCalculada: 2,
+      fecha: new Date(Date.now() - 100 * 24 * 60 * 60 * 1000),
+    })];
+    const user = userEvent.setup();
+    await abrirPickerYTiparFicha(user, "4521");
+    expect(await screen.findByText(/Encontré una extracción con la ficha 4521/)).toBeTruthy();
+    expect(screen.getByText(/Decaída por debajo de 0,5 mCi/)).toBeTruthy();
+    expect(screen.getByText(/se hizo hace \d+ días?\./)).toBeTruthy();
+
+    // el picker normal (extraccionesDisponibles) sigue ocultándola -- sólo
+    // aparece en la propuesta, el filtro de decaídas de siempre no se tocó.
+    const opciones = Array.from(labelInput("Extracción relacionada").querySelectorAll("option")).map((o) => o.value);
+    expect(opciones).not.toContain("ex-decaida");
+  });
+
+  test("ficha vieja guardada con guiones ('45-21') coincide con la tipeada sin separadores ('4521')", async () => {
+    actasI131PorTipo.i131_extraccion = [extraccionFicha({ id: "ex-vieja", pacienteFicha: "45-21" })];
+    const user = userEvent.setup();
+    await abrirPickerYTiparFicha(user, "4521");
+    expect(await screen.findByText(/Encontré una extracción con la ficha 4521/)).toBeTruthy();
+  });
+
+  // Punto 8 del plan -- gateado por tipoI131Actual.requiereExtraccion:
+  // Captación no usa "Extracción relacionada" (ni la bandera, ni este
+  // commit, la cambian), así que completar su ficha nunca debe proponer
+  // nada aunque exista una extracción con esa misma ficha.
+  test("Captación (sin requiereExtraccion) -- nunca propone, aunque exista una extracción con esa ficha", async () => {
+    actasI131PorTipo.i131_extraccion = [extraccionFicha({ id: "ex1", pacienteFicha: "4521" })];
+    const user = userEvent.setup();
+    await abrirPickerYTiparFicha(user, "4521", "captacion");
+    expect(screen.queryByText(/Encontré una extracción con la ficha/)).toBeNull();
+    expect(screen.queryByText(/extracciones con la ficha/)).toBeNull();
+    expect(screen.queryByText("Extracción relacionada")).toBeNull(); // ni el picker existe para este tipo
+  });
+});
+
+// Revisión de Pablo sobre el Commit 2a (misma fecha) -- 3 preguntas
+// puntuales antes de commitear: XOR al confirmar una propuesta cuando YA
+// había otra vía elegida (cápsula sellada / cápsula de stock / otra
+// extracción manual), y qué pasa si la ficha cambia DESPUÉS de confirmar.
+describe("TabPacientes -- Commit 2a (revisión): XOR al confirmar y vínculo desactualizado", () => {
+  function extraccionFicha(overrides = {}) {
+    return { id: "ex1", tipo: "i131_extraccion", fecha: new Date(), actividadMedida: 50, actividadCalculada: 50, viales: [], pacienteFicha: "4521", ...overrides };
+  }
+  async function abrirAblativa(user) {
+    render(<TabPacientes catalogo={catalogo} usuario={usuarioConAccesoI131} esAdmin={false} onToast={vi.fn()} nav={null} />);
+    await user.click(await screen.findByText("+ Manual"));
+    await user.click(screen.getByText("¿Es un caso distinto a Tc-99m?"));
+    await user.selectOptions(labelInput("Isótopo"), "i131");
+    await user.selectOptions(labelInput("Tipo de registro"), "ablativa");
+  }
+  afterEach(() => { actasI131PorTipo = {}; actasI131Callbacks = {}; anulacionesParaTest = []; FLAG_MADRE_HIJO = false; });
+
+  test("sin ningún vínculo previo -- la propuesta NO muestra ningún aviso de 'reemplaza'", async () => {
+    actasI131PorTipo.i131_extraccion = [extraccionFicha({ id: "ex1", pacienteFicha: "4521" })];
+    const user = userEvent.setup();
+    await abrirAblativa(user);
+    const fichaInput = labelInput("N° de Ficha");
+    await user.type(fichaInput, "4521");
+    fichaInput.blur();
+    expect(await screen.findByText(/Encontré una extracción con la ficha 4521/)).toBeTruthy();
+    expect(screen.queryByText(/reemplaza/)).toBeNull();
+  });
+
+  test("punto 1 -- 'Cápsula de stock' ya elegida: avisa 'reemplaza' y Vincular limpia capsulaElegida (XOR)", async () => {
+    FLAG_MADRE_HIJO = true;
+    actasI131PorTipo.i131_vial = [{ id: "cap1", tipo: "i131_vial", sedeId: "central", forma: "capsula", lote: "CAP-1", actividadCalibrada: 100, fechaCalibracion: new Date() }];
+    actasI131PorTipo.i131_extraccion = [extraccionFicha({ id: "ex1", pacienteFicha: "4521" })];
+    const user = userEvent.setup();
+    await abrirAblativa(user);
+    await user.selectOptions(labelInput("Cápsula de stock"), "cap1");
+
+    const fichaInput = labelInput("N° de Ficha");
+    await user.type(fichaInput, "4521");
+    fichaInput.blur();
+    expect(await screen.findByText(/Encontré una extracción con la ficha 4521/)).toBeTruthy();
+    expect(screen.getByText(/reemplaza la cápsula de stock ya elegida/)).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "Vincular" }));
+    expect(labelInput("Cápsula de stock").value).toBe(""); // XOR: se limpió
+    expect(labelInput("Extracción relacionada").value).toBe("ex1");
+  });
+
+  test("punto 1 -- 'cápsula sellada' ya tildada: avisa 'reemplaza' y Vincular la destilda (XOR)", async () => {
+    actasI131PorTipo.i131_extraccion = [extraccionFicha({ id: "ex1", pacienteFicha: "4521" })];
+    const user = userEvent.setup();
+    await abrirAblativa(user);
+    const checkbox = screen.getByText("Es una cápsula sellada (sin extracción de vial)").previousElementSibling;
+    await user.click(checkbox);
+    expect(checkbox.checked).toBe(true);
+
+    const fichaInput = labelInput("N° de Ficha");
+    await user.type(fichaInput, "4521");
+    fichaInput.blur();
+    expect(await screen.findByText(/reemplaza la cápsula sellada ya tildada/)).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "Vincular" }));
+    expect(checkbox.checked).toBe(false); // XOR: se destildó
+    expect(labelInput("Extracción relacionada").value).toBe("ex1");
+  });
+
+  test("punto 2 -- extracción manual ya elegida (distinta): avisa 'reemplaza' ANTES de confirmar, y Vincular la reemplaza", async () => {
+    actasI131PorTipo.i131_extraccion = [
+      extraccionFicha({ id: "ex-manual", pacienteFicha: "9999" }),
+      extraccionFicha({ id: "ex-ficha", pacienteFicha: "4521" }),
+    ];
+    const user = userEvent.setup();
+    await abrirAblativa(user);
+    await user.selectOptions(labelInput("Extracción relacionada"), "ex-manual");
+    expect(labelInput("Extracción relacionada").value).toBe("ex-manual");
+
+    const fichaInput = labelInput("N° de Ficha");
+    await user.type(fichaInput, "4521");
+    fichaInput.blur();
+    expect(await screen.findByText(/Encontré una extracción con la ficha 4521/)).toBeTruthy();
+    expect(screen.getByText(/reemplaza la extracción ya elegida en el picker/)).toBeTruthy();
+    expect(labelInput("Extracción relacionada").value).toBe("ex-manual"); // todavía no cambió nada -- sólo avisó
+
+    await user.click(screen.getByRole("button", { name: "Vincular" }));
+    expect(labelInput("Extracción relacionada").value).toBe("ex-ficha");
+  });
+
+  test("punto 3 -- cambiar la ficha después de vincular por ficha avisa que puede estar desactualizado, SIN limpiarlo solo", async () => {
+    actasI131PorTipo.i131_extraccion = [extraccionFicha({ id: "ex1", pacienteFicha: "4521" })];
+    const user = userEvent.setup();
+    await abrirAblativa(user);
+
+    const fichaInput = labelInput("N° de Ficha");
+    await user.type(fichaInput, "4521");
+    fichaInput.blur();
+    await user.click(await screen.findByRole("button", { name: "Vincular" }));
+    expect(labelInput("Extracción relacionada").value).toBe("ex1");
+    expect(screen.queryByText(/La ficha cambió desde que vinculaste/)).toBeNull(); // todavía no cambió nada
+
+    await user.clear(fichaInput);
+    await user.type(fichaInput, "9999");
+    expect(await screen.findByText(/La ficha cambió desde que vinculaste esta extracción por ficha/)).toBeTruthy();
+    expect(labelInput("Extracción relacionada").value).toBe("ex1"); // nunca se limpia solo
+  });
+
+  test("punto 3 -- elegir manualmente del picker después de vincular por ficha apaga el aviso de desactualizado", async () => {
+    actasI131PorTipo.i131_extraccion = [
+      extraccionFicha({ id: "ex1", pacienteFicha: "4521" }),
+      extraccionFicha({ id: "ex-otra", pacienteFicha: "7777" }),
+    ];
+    const user = userEvent.setup();
+    await abrirAblativa(user);
+
+    const fichaInput = labelInput("N° de Ficha");
+    await user.type(fichaInput, "4521");
+    fichaInput.blur();
+    await user.click(await screen.findByRole("button", { name: "Vincular" }));
+
+    await user.clear(fichaInput);
+    await user.type(fichaInput, "9999");
+    await screen.findByText(/La ficha cambió desde que vinculaste esta extracción por ficha/);
+
+    // La técnica elige a mano otra extracción -- decisión explícita, el
+    // aviso de "desactualizado" (que hablaba de la vinculación anterior)
+    // ya no corresponde.
+    await user.selectOptions(labelInput("Extracción relacionada"), "ex-otra");
+    expect(screen.queryByText(/La ficha cambió desde que vinculaste/)).toBeNull();
+  });
+});
