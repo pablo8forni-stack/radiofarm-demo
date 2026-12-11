@@ -9,7 +9,7 @@ import { diasTranscurridos, actividadRestante, volumenExtraidoDe, calcularDesglo
 import { DesgloseCalculo, AvisoGuiaNoOficial } from "./DesgloseCalculo.jsx";
 import { CurvaDecaimiento } from "./CurvaDecaimiento.jsx";
 import { CATEGORIA_VIAL_LABEL, categoriaVial, esVialLegado, TIPO_LABEL_I131 } from "../../constants/tipoI131.js";
-import { mCiATextoMicroCi, microCiAMCi, pareceErrorDeUnidad, fmtOficialDosUnidades } from "../../helpers/unidadesI131.js";
+import { microCiAMCi, pareceErrorDeUnidad, fmtOficialDosUnidades } from "../../helpers/unidadesI131.js";
 import { estadoCapsula } from "../../helpers/capsulaI131.js";
 import { useAtrasCierraNivel } from "../../hooks/useAtrasCierraNivel.js";
 
@@ -550,7 +550,7 @@ export function VialDetalle({ vial, estaDecaido, anulacionVial, todosLosViales, 
                       fechaCalibracion={previa.vial.fechaCalibracion}
                       dias={previa.desglose.diasTranscurridos}
                       filasExtra={[{ label: "mL extraídos (esta línea)", valor: l.ml }]}
-                      resultadoTexto={mCiATextoMicroCi(previa.desglose.mCiCalculado)}
+                      resultadoTexto={fmtOficialDosUnidades(previa.desglose.mCiCalculado)}
                     />
                   </>
                 )}
@@ -565,7 +565,7 @@ export function VialDetalle({ vial, estaDecaido, anulacionVial, todosLosViales, 
           {hayLineaValida && (
             <div className="bg-blue-50 border border-blue-100 rounded-xl px-4 py-3 flex items-center justify-between">
               <span className="text-xs font-semibold text-blue-700">Total calculado</span>
-              <span className="font-bold text-blue-700 text-lg">{mCiATextoMicroCi(actividadCalculadaTotal)}</span>
+              <span className="font-bold text-blue-700 text-lg">{fmtOficialDosUnidades(actividadCalculadaTotal)}</span>
             </div>
           )}
 
@@ -589,7 +589,7 @@ export function VialDetalle({ vial, estaDecaido, anulacionVial, todosLosViales, 
           </div>
           {hayLineaValida && actividadMedida && Math.abs(actividadMedidaEnMCi - actividadCalculadaTotal) > actividadCalculadaTotal * 0.15 && (
             <div className="text-sm text-amber-700 font-semibold bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
-              La actividad medida difiere del cálculo en más de un 15% ({mCiATextoMicroCi(actividadMedidaEnMCi)} medido vs. {mCiATextoMicroCi(actividadCalculadaTotal)} calculado). Se guarda igual, sin ocultar la diferencia.
+              La actividad medida difiere del cálculo en más de un 15% ({fmtOficialDosUnidades(actividadMedidaEnMCi)} medido vs. {fmtOficialDosUnidades(actividadCalculadaTotal)} calculado). Se guarda igual, sin ocultar la diferencia.
               {pareceErrorDeUnidad(actividadMedidaEnMCi, actividadCalculadaTotal) && (
                 <div className="mt-1">Parece un error de unidad: revisá si el valor está en µCi o mCi.</div>
               )}
@@ -651,9 +651,9 @@ export function VialDetalle({ vial, estaDecaido, anulacionVial, todosLosViales, 
                   <div className="text-xs text-gray-500">Combinada con {e.viales.length - 1} vial{e.viales.length - 1 !== 1 ? "es" : ""} más: {e.viales.filter((v) => v.vialId !== vial.id).map((v) => todosLosViales.find((tv) => tv.id === v.vialId)?.lote || v.vialId).join(", ")}</div>
                 )}
                 <div className="flex flex-wrap gap-4 text-xs">
-                  <div>Calculado: <span className="font-bold text-blue-700">{mCiATextoMicroCi(e.actividadCalculada)}</span></div>
-                  <div>Medido (activímetro): <span className={`font-bold ${diferenciaGrande ? "text-amber-600" : "text-gray-700"}`}>{mCiATextoMicroCi(e.actividadMedida)}</span></div>
-                  {desglose && <div>De este vial: <span className="font-semibold text-gray-700">{desglose.mlExtraidos} mL → {mCiATextoMicroCi(desglose.mCiCalculado)}</span></div>}
+                  <div>Calculado: <span className="font-bold text-blue-700">{fmtOficialDosUnidades(e.actividadCalculada)}</span></div>
+                  <div>Medido (activímetro): <span className={`font-bold ${diferenciaGrande ? "text-amber-600" : "text-gray-700"}`}>{fmtOficialDosUnidades(e.actividadMedida)}</span></div>
+                  {desglose && <div>De este vial: <span className="font-semibold text-gray-700">{desglose.mlExtraidos} mL → {fmtOficialDosUnidades(desglose.mCiCalculado)}</span></div>}
                 </div>
                 {diferenciaGrande && (
                   <div className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-1.5 w-fit">
@@ -671,7 +671,7 @@ export function VialDetalle({ vial, estaDecaido, anulacionVial, todosLosViales, 
                     fechaCalibracion={desglose.fechaCalibracion}
                     dias={desglose.diasTranscurridos}
                     filasExtra={[{ label: "mL extraídos", valor: desglose.mlExtraidos }, { label: "Concentración", valor: `${desglose.concentracionMCiPorMl.toFixed(3)} mCi/mL` }]}
-                    resultadoTexto={mCiATextoMicroCi(desglose.mCiCalculado)}
+                    resultadoTexto={fmtOficialDosUnidades(desglose.mCiCalculado)}
                   />
                 )}
                 {e.observacion && <div className="text-xs text-gray-400 italic">{e.observacion}</div>}

@@ -185,8 +185,14 @@ describe("VialDetalle -- detalle de la dilución (25/11)", () => {
   });
 });
 
-describe("VialDetalle -- extracciones en µCi, no mCi (25/11)", () => {
-  test("preview de una extracción nueva -- 'Total calculado' en µCi", async () => {
+// Punto 2 (Commit 1 "relación dosis I-131 ↔ extracción", 10/12, aprobado
+// por Pablo) -- las extracciones mostraban SÓLO µCi (mCiATextoMicroCi);
+// ahora muestran los 2 valores juntos ("X mCi / Y µCi"), con el mismo
+// helper fmtOficialDosUnidades que ya usaba la cápsula de stock (Etapa B3).
+// Lo GUARDADO sigue en mCi sin cambios -- esto es sólo de presentación (ver
+// el 3er test de este describe).
+describe("VialDetalle -- extracciones en mCi + µCi juntos (Commit 1, punto 2)", () => {
+  test("preview de una extracción nueva -- 'Total calculado' en mCi + µCi", async () => {
     const user = userEvent.setup();
     // fechaCalibracion = ahora mismo -> dias prácticamente 0 (el test corre
     // en milisegundos), sin mezclar fake timers con userEvent (cuelga en
@@ -196,14 +202,23 @@ describe("VialDetalle -- extracciones en µCi, no mCi (25/11)", () => {
     await user.click(await screen.findByRole("button", { name: "+ Nueva extracción" }));
     await user.type(labelInput("mL extraídos"), "1");
 
-    // "100000.0 µCi" aparece 2 veces (línea "Total calculado" + "Resultado"
-    // del desglose de esta línea, al haber una sola) -- ambas en µCi.
-    expect((await screen.findAllByText("100000.0 µCi")).length).toBeGreaterThanOrEqual(2);
-    // La fila "Actividad calibrada" del desglose SIGUE en mCi (no cambia).
+    // Hallazgo real escribiendo este test: fmtOficialDosUnidades redondea
+    // CADA unidad por separado a 2 decimales -- la parte en mCi (100.00000x)
+    // colapsa a "100" con cualquier demora real de milisegundos, pero la
+    // parte en µCi (escalada x1000, 99999.9xxx) NO colapsa igual -- el mismo
+    // decaimiento real que es invisible en mCi (umbral 0.005 mCi = 5 µCi) se
+    // ve en µCi (umbral 0.005 µCi, 1000x más exigente). Por eso el lado
+    // derecho necesita tolerancia a la demora real de render+userEvent de
+    // este test (no es flakiness -- es el valor real decayendo mientras
+    // corre); el lado mCi sí es estable sin tolerancia.
+    const regexDosUnidades = /^100 mCi \/ (\d{5}(\.\d+)?|100000) µCi$/;
+    expect((await screen.findAllByText(regexDosUnidades)).length).toBeGreaterThanOrEqual(2);
+    // La fila "Actividad calibrada" del desglose SIGUE en mCi solo (no
+    // cambia, no pasa por fmtOficialDosUnidades).
     expect(screen.getAllByText("1000 mCi").length).toBeGreaterThan(0);
   });
 
-  test("historial de una extracción ya guardada -- Calculado/Medido/De este vial en µCi", async () => {
+  test("historial de una extracción ya guardada -- Calculado/Medido/De este vial en mCi + µCi", async () => {
     const AHORA = new Date();
     const extraccion = {
       id: "ex1", fecha: AHORA, viales: [{ vialId: "v1", mlExtraidos: 1 }],
@@ -213,13 +228,39 @@ describe("VialDetalle -- extracciones en µCi, no mCi (25/11)", () => {
     };
     render(<VialDetalle {...propsBase({ extracciones: [extraccion] })} />);
 
-    // "88.3 µCi" aparece 2 veces (línea "Calculado" + "Resultado" del
-    // desglose congelado) -- ambas vienen del mismo valor guardado, 0.0883.
-    expect((await screen.findAllByText("88.3 µCi")).length).toBeGreaterThanOrEqual(2);
-    expect(screen.getByText("90.0 µCi")).toBeTruthy(); // Medido
-    expect(screen.getByText(/1 mL → 88\.3 µCi/)).toBeTruthy(); // De este vial
+    // "0.09 mCi / 88.3 µCi" aparece 2 veces (línea "Calculado" + "Resultado"
+    // del desglose congelado) -- ambas vienen del mismo valor guardado,
+    // 0.0883. Nota real encontrada acá: fmtOficialDosUnidades redondea la
+    // parte en mCi a 2 decimales (0.0883 -> "0.09"), igual que el valor
+    // YA redondeado de "Medido" (0.09) -- las 2 columnas quedan con el
+    // MISMO número en mCi aunque sean valores distintos; la parte en µCi
+    // (88.3 vs 90) es la que sigue distinguiéndolas, en el mismo string.
+    expect((await screen.findAllByText("0.09 mCi / 88.3 µCi")).length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText("0.09 mCi / 90 µCi")).toBeTruthy(); // Medido
+    expect(screen.getByText(/1 mL → 0\.09 mCi \/ 88\.3 µCi/)).toBeTruthy(); // De este vial
+    // El valor SIN redondear (0.0883 crudo) nunca se muestra tal cual --
+    // sigue pasando por fmtOficialDosUnidades, que redondea a 2 decimales.
     expect(screen.queryByText(/0\.0883 mCi/)).toBeNull();
-    expect(screen.queryByText(/0\.09 mCi/)).toBeNull();
+  });
+
+  // Punto 2, aclaración explícita de Pablo: esto es SÓLO de presentación --
+  // el documento guardado en Firestore sigue en mCi, sin ningún cambio de
+  // payload por mostrar también µCi en pantalla.
+  test("el payload guardado (addActaI131Extraccion) sigue en mCi, sin cambios por el nuevo formato de pantalla", async () => {
+    const mod = await import("../../services/firestore/actas.js");
+    const user = userEvent.setup();
+    render(<VialDetalle {...propsBase({ vial: vial({ actividadCalibrada: 1000, volumenInicial: 10, fechaCalibracion: new Date() }) })} />);
+    await user.click(await screen.findByRole("button", { name: "+ Nueva extracción" }));
+    await user.type(labelInput("mL extraídos"), "1");
+    // µCi es la unidad por defecto del selector (ver test de línea ~267) --
+    // 100000 µCi tipeados se guardan convertidos a 100 mCi.
+    await user.type(labelInput("Actividad medida (activímetro)"), "100000");
+    await user.click(screen.getByRole("button", { name: "Guardar extracción" }));
+
+    await waitFor(() => expect(mod.addActaI131Extraccion).toHaveBeenCalled());
+    const payload = mod.addActaI131Extraccion.mock.calls[0][0];
+    expect(payload.actividadCalculada).toBeCloseTo(100, 1); // mCi, no 100000
+    expect(payload.actividadMedida).toBeCloseTo(100, 1); // mCi, no 100000
   });
 });
 
@@ -338,7 +379,15 @@ describe("VialDetalle -- aviso de posible error de unidad (~1000x) (25/11)", () 
     await user.selectOptions(screen.getAllByRole("combobox").find((s) => s.value === "uci"), "mci");
     await user.type(labelInput("Actividad medida (activímetro)"), "80"); // 20% menos que 100 mCi calculado
 
-    expect(await screen.findByText(/difiere del cálculo/)).toBeTruthy();
+    // Punto 2 (Commit 1, 10/12) -- este aviso también muestra mCi + µCi
+    // juntos (fmtOficialDosUnidades), no sólo µCi. "80 mCi / 80000 µCi" es
+    // estable (80 tipeado directo en mCi, sin decaimiento de por medio);
+    // el lado "calculado" (~100 mCi, con decaimiento real de milisegundos)
+    // necesita la misma tolerancia que el test de "Total calculado" de
+    // arriba -- ver ese comentario para el por qué.
+    const mensaje = await screen.findByText(/difiere del cálculo/);
+    expect(mensaje.textContent).toContain("80 mCi / 80000 µCi");
+    expect(mensaje.textContent).toMatch(/100 mCi \/ (\d{5}(\.\d+)?|100000) µCi/);
     expect(screen.queryByText(/Parece un error de unidad/)).toBeNull();
   });
 });

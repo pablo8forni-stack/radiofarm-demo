@@ -975,6 +975,13 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
   // después) -- este filtro de cliente alcanza, mismo nivel de guardrail
   // que el combinado de viales en VialDetalle.jsx.
   const vialesI131PorId = useMemo(() => new Map(vialesI131.map((v) => [v.id, v])), [vialesI131]);
+  // extraccionesI131PorId (Commit 1 "relación dosis I-131 ↔ extracción",
+  // 10/12, aprobado por Pablo) -- para resolver dinámicamente a qué lote
+  // quedó vinculada una Dosis de barrido corporal/SPECT-CT ya guardada (ver
+  // detalleRegistro) y para el aviso de origen madre/hijo de abajo. Mismo
+  // patrón que vialesI131PorId, misma fuente (extraccionesI131, ya en
+  // memoria, sin lectura nueva).
+  const extraccionesI131PorId = useMemo(() => new Map(extraccionesI131.map((e) => [e.id, e])), [extraccionesI131]);
 
   // ===========================================================================
   // Ajuste D (9/11, plan "decaído" de I-131) -- "ya vinculada" deja de salir
@@ -1075,6 +1082,31 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
     const actividad = e.actividadMedida ?? e.actividadCalculada ?? 0;
     return `${lotes} · ${actividad.toFixed(2)} mCi medido · ${fmtTs(e.fecha)}`;
   }
+
+  // Punto 4 (Commit 1 "relación dosis I-131 ↔ extracción", 10/12, aprobado
+  // por Pablo) -- aviso NO BLOQUEANTE si la extracción elegida en
+  // "Extracción relacionada" viene de un vial HIJO. Este picker sólo existe
+  // para ablativa/dosis/dosis_barrido (los únicos con requiereExtraccion,
+  // ver TIPOS_I131) -- captación/centellograma/capt_centellograma no lo
+  // usan, así que no hace falta una tabla de mapeo por tipo: los 3 tipos
+  // que SÍ lo usan deberían salir siempre de un vial MADRE. "Es hijo" =
+  // tiene madreId (único campo que lo marca, ver construirPayloadHijo) --
+  // un vial legado (sin `forma`) o una cápsula nunca tienen madreId, así
+  // que nunca disparan este aviso. Una extracción puede combinar varios
+  // viales ("Combinar viales", VialDetalle.jsx) sin impedir mezclar madre
+  // con hijo -- por eso `some()`, no sólo el primero: alcanza con que UNO
+  // de los viales sea hijo para avisar. Vial no encontrado en
+  // vialesI131PorId (dato corrupto o fuera de la ventana de 150 actas) NUNCA
+  // dispara el aviso -- falla abierto, mismo criterio que estaDecaidaExtraccion.
+  function extraccionTieneOrigenDeHijo(e) {
+    return (e.viales || []).some((p) => !!vialesI131PorId.get(p.vialId)?.madreId);
+  }
+  // Sin useMemo a propósito -- cálculo chico (1 lookup + un .some() sobre
+  // como mucho un par de viales combinados), recomputarlo en cada render
+  // es más simple y más seguro que mantener un array de deps correcto a
+  // mano (vialesI131PorId/extraccionesI131PorId/extraccionVinculada).
+  const extraccionVinculadaSeleccionada = extraccionVinculada ? extraccionesI131PorId.get(extraccionVinculada) : null;
+  const extraccionVinculadaEsDeHijo = extraccionVinculadaSeleccionada ? extraccionTieneOrigenDeHijo(extraccionVinculadaSeleccionada) : false;
 
   // Al tildar "cápsula sellada": respalda la extracción vinculada antes de
   // borrarla. Al destildar: la restaura SOLO si sigue disponible (nadie la
@@ -1487,8 +1519,11 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
   // Detalle: cada tipo usa esta columna/línea para algo distinto (radiofármaco
   // real para Tc-99m, sólo lote para Lutecio/Dosis-Ablativa I-131, vínculo a
   // la dosis para los 3 diagnósticos) -- se centraliza acá para no repetir la
-  // misma cadena de condiciones en la fila y en la tarjeta. Barrido no lleva
-  // vínculo (se sacó de ahí, ver TIPOS_I131) así que siempre queda en "—".
+  // misma cadena de condiciones en la fila y en la tarjeta. i131_barrido (el
+  // tipo viejo, sin requiereExtraccion) no lleva vínculo y queda en "—";
+  // i131_dosis_barrido SÍ lo resuelve dinámicamente (Commit 1, punto 5,
+  // 10/12) -- ver el branch de abajo, no los confundas, son 2 tipos
+  // distintos que antes compartían la misma rama por error.
   // sitio: sólo para los 2 tipos que realmente llevan el campo (tipo
   // "paciente" -- Tc-99m/Lutecio-177 -- o "i131_mibg"); null para los 6
   // subtipos de I-131 oral, que nunca lo tuvieron ni lo van a tener.
@@ -1498,7 +1533,23 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
     if (a.tipo === "i131_captacion" || a.tipo === "i131_centellograma" || a.tipo === "i131_captacion_centellograma") {
       return { principal: a.dosisActaId ? "Vinculado a dosis" : "—", sub: null, sitio };
     }
-    if (a.tipo === "i131_barrido" || a.tipo === "i131_dosis_barrido") return { principal: "—", sub: null, sitio };
+    // i131_barrido (tipo viejo, categoria "barrido", SIN requiereExtraccion
+    // -- ver TIPOS_I131) nunca lleva extraccionId, así que sigue en "—" sin
+    // cambios. i131_dosis_barrido (Commit 1, punto 5, 10/12) SÍ lo lleva
+    // casi siempre (vinculoExtraccion en guardar(), o lo deja
+    // crearDosisConUsoCapsula para "Cápsula de stock") -- se resuelve
+    // dinámicamente, igual criterio que etiquetaExtraccion() (vialesI131PorId,
+    // "?" si el vial no se encuentra). El comentario viejo de este bloque
+    // ("Barrido no lleva vínculo... así que siempre queda en '—'") quedó
+    // desactualizado para dosis_barrido cuando se le agregó
+    // requiereExtraccion -- confirmado leyendo guardar(), no es una
+    // limitación real de los datos guardados, sólo faltaba mostrarlo.
+    if (a.tipo === "i131_barrido") return { principal: "—", sub: null, sitio };
+    if (a.tipo === "i131_dosis_barrido") {
+      const extraccion = a.extraccionId ? extraccionesI131PorId.get(a.extraccionId) : null;
+      const lote = extraccion ? (extraccion.viales || []).map((p) => vialesI131PorId.get(p.vialId)?.lote || "?").join(", ") : null;
+      return { principal: lote ? `Lote: ${lote}` : "—", sub: null, sitio };
+    }
     if (a.tipo === "i131_mibg") return { principal: `Lote MIBG: ${a.numeroLote || "—"}`, sub: null, sitio };
     if (a.sinRadiofarmaco) return { principal: TEXTO_SIN_RADIOFARMACO, sub: null, sitio };
     return { principal: a.isotopoId === "lu177" ? null : (a.farmNombre || "—"), sub: a.lote || null, sitio };
@@ -2192,6 +2243,19 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
                     <option key={e.id} value={e.id}>{etiquetaExtraccion(e)}</option>
                   ))}
                 </Sel>
+                {/* Punto 1 (Commit 1, 10/12) -- mismo patrón que el aviso de
+                    MIBG (más abajo, "No hay lotes de MIBG disponibles...")
+                    para el caso vacío: hoy no había NINGÚN aviso acá, la
+                    técnica sólo veía "Seleccionar..." sin pista de qué
+                    falta. */}
+                {extraccionesDisponibles.length === 0 && (
+                  <p className="text-sm text-orange-500 -mt-2">No hay extracciones disponibles para vincular en esta sede -- cargá una en Gestión I-131 &gt; Stock de viales antes de registrar esta dosis, o tildá "{flagOn ? "Cápsula sin stock cargado (lote anterior al sistema)" : "Es una cápsula sellada (sin extracción de vial)"}" si corresponde.</p>
+                )}
+                {/* Punto 4 (Commit 1, 10/12) -- aviso NO bloqueante, nunca
+                    deshabilita Guardar ni el XOR: sólo informa. */}
+                {extraccionVinculadaEsDeHijo && (
+                  <p className="text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">Esta extracción viene de un vial HIJO -- {tipoI131Actual.label} se extrae habitualmente de un vial MADRE. Revisá que sea la extracción correcta antes de guardar.</p>
+                )}
                 {/* "Cápsula de stock" (Etapa B3, 29/11) -- 3ª opción XOR,
                     SOLO detrás de la bandera: bandera apagada, este
                     bloque entero no existe, idéntico a antes de esta
@@ -2222,6 +2286,11 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
                         <option key={v.id} value={v.id}>{v.lote} · etiqueta {v.actividadCalibrada} mCi, {fmtTs(v.fechaCalibracion)}</option>
                       ))}
                     </Sel>
+                    {/* Punto 1 (Commit 1, 10/12) -- mismo patrón que el de
+                        "Extracción relacionada" arriba, mismo motivo. */}
+                    {capsulasDisponibles.length === 0 && (
+                      <p className="text-sm text-orange-500 -mt-2">No hay cápsulas disponibles en esta sede -- cargá un stock madre de forma Cápsula en Gestión I-131 &gt; Stock de viales, o usá "Extracción relacionada" si corresponde.</p>
+                    )}
                     {capsulaSeleccionada && !bloqueoCapsula && oficialCapsula && (
                       <div className="text-sm text-blue-700 bg-blue-50 border border-blue-100 rounded-lg px-3 py-2">
                         Valor oficial: <span className="font-bold">{fmtOficialDosUnidades(oficialCapsula.actividadOficial)}</span> ({oficialCapsula.diasDiferencia} día{oficialCapsula.diasDiferencia !== 1 ? "s" : ""} de diferencia con la etiqueta{oficialCapsula.corregida ? " -- ±1 día de ambigüedad implica hasta ~8,3% de error relativo" : ""}).

@@ -3193,3 +3193,170 @@ describe("TabPacientes -- Paso CSV con anuladas", () => {
     expect(boton.disabled).toBe(true);
   });
 });
+
+// Commit 1 "relación dosis I-131 ↔ extracción" (10/12, aprobado por Pablo,
+// sólo pantalla, sin tocar firestore.rules).
+//
+// Punto 1 -- mensaje de lista vacía en "Extracción relacionada" y "Cápsula
+// de stock", mismo patrón que el ya existente de MIBG: antes, ninguno de
+// los 2 avisaba nada, sólo quedaba "Seleccionar..." sin pista de qué falta.
+describe("TabPacientes -- Commit 1 (10/12), punto 1: mensaje de lista vacía en Extracción relacionada/Cápsula de stock", () => {
+  async function abrirPickerI131(user, tipo = "dosis_barrido") {
+    render(<TabPacientes catalogo={catalogo} usuario={usuarioConAccesoI131} esAdmin={false} onToast={vi.fn()} nav={null} />);
+    await user.click(await screen.findByText("+ Manual"));
+    await user.click(screen.getByText("¿Es un caso distinto a Tc-99m?"));
+    await user.selectOptions(labelInput("Isótopo"), "i131");
+    await user.selectOptions(labelInput("Tipo de registro"), tipo);
+  }
+  afterEach(() => { actasI131PorTipo = {}; actasI131Callbacks = {}; });
+
+  test("sin ninguna extracción disponible -- aviso con el camino a seguir", async () => {
+    const user = userEvent.setup();
+    await abrirPickerI131(user);
+    expect(screen.getByText(/No hay extracciones disponibles para vincular/)).toBeTruthy();
+  });
+
+  test("con al menos una extracción disponible -- el aviso de extracción no aparece (regresión)", async () => {
+    actasI131PorTipo.i131_extraccion = [{ id: "ex1", tipo: "i131_extraccion", fecha: new Date(), actividadMedida: 50, viales: [] }];
+    const user = userEvent.setup();
+    await abrirPickerI131(user);
+    expect(screen.queryByText(/No hay extracciones disponibles para vincular/)).toBeNull();
+  });
+
+  test("bandera prendida, sin ninguna cápsula disponible -- aviso propio de Cápsula de stock", async () => {
+    FLAG_MADRE_HIJO = true;
+    const user = userEvent.setup();
+    await abrirPickerI131(user);
+    expect(screen.getByText(/No hay cápsulas disponibles en esta sede/)).toBeTruthy();
+  });
+
+  test("bandera prendida, con una cápsula disponible -- el aviso de cápsula no aparece (regresión)", async () => {
+    FLAG_MADRE_HIJO = true;
+    actasI131PorTipo.i131_vial = [{ id: "cap1", sedeId: "central", lote: "CAP-1", forma: "capsula", actividadCalibrada: 100, fechaCalibracion: new Date() }];
+    const user = userEvent.setup();
+    await abrirPickerI131(user);
+    expect(screen.queryByText(/No hay cápsulas disponibles en esta sede/)).toBeNull();
+  });
+
+  test("bandera apagada -- no existe el bloque de Cápsula de stock ni su aviso", async () => {
+    const user = userEvent.setup();
+    await abrirPickerI131(user);
+    expect(screen.queryByText(/No hay cápsulas disponibles/)).toBeNull();
+  });
+});
+
+// Punto 4 -- aviso NO bloqueante si la extracción elegida viene de un vial
+// HIJO (madreId presente) en vez de un vial MADRE. "Es hijo" = tiene
+// madreId (único campo que lo marca); un vial legado o una cápsula nunca
+// lo tienen, así que nunca disparan el aviso.
+describe("TabPacientes -- Commit 1 (10/12), punto 4: aviso de origen madre/hijo en Extracción relacionada", () => {
+  async function abrirPickerYElegir(user, extraccionId) {
+    render(<TabPacientes catalogo={catalogo} usuario={usuarioConAccesoI131} esAdmin={false} onToast={vi.fn()} nav={null} />);
+    await user.click(await screen.findByText("+ Manual"));
+    await user.click(screen.getByText("¿Es un caso distinto a Tc-99m?"));
+    await user.selectOptions(labelInput("Isótopo"), "i131");
+    await user.selectOptions(labelInput("Tipo de registro"), "dosis_barrido");
+    await user.selectOptions(labelInput("Extracción relacionada"), extraccionId);
+  }
+  afterEach(() => { actasI131PorTipo = {}; actasI131Callbacks = {}; anulacionesParaTest = []; });
+
+  test("extracción de un vial MADRE (sin madreId) -- sin aviso", async () => {
+    actasI131PorTipo.i131_vial = [{ id: "madre1", sedeId: "central", lote: "MADRE-1", forma: "solucion", fechaCalibracion: new Date() }];
+    actasI131PorTipo.i131_extraccion = [{ id: "ex1", tipo: "i131_extraccion", fecha: new Date(), actividadMedida: 50, viales: [{ vialId: "madre1" }] }];
+    const user = userEvent.setup();
+    await abrirPickerYElegir(user, "ex1");
+    expect(screen.queryByText(/viene de un vial HIJO/)).toBeNull();
+  });
+
+  test("extracción de un vial HIJO (madreId presente) -- aviso NO bloqueante", async () => {
+    actasI131PorTipo.i131_vial = [{ id: "hijo1", sedeId: "central", lote: "HIJO-1", forma: "solucion", madreId: "madre1", fechaCalibracion: new Date() }];
+    actasI131PorTipo.i131_extraccion = [{ id: "ex1", tipo: "i131_extraccion", fecha: new Date(), actividadMedida: 50, viales: [{ vialId: "hijo1" }] }];
+    const user = userEvent.setup();
+    await abrirPickerYElegir(user, "ex1");
+    expect(await screen.findByText(/viene de un vial HIJO/)).toBeTruthy();
+  });
+
+  test("extracción combinada (madre + hijo) -- aviso si CUALQUIERA de los viales es hijo", async () => {
+    actasI131PorTipo.i131_vial = [
+      { id: "madre1", sedeId: "central", lote: "MADRE-1", forma: "solucion", fechaCalibracion: new Date() },
+      { id: "hijo1", sedeId: "central", lote: "HIJO-1", forma: "solucion", madreId: "madre1", fechaCalibracion: new Date() },
+    ];
+    actasI131PorTipo.i131_extraccion = [{ id: "ex1", tipo: "i131_extraccion", fecha: new Date(), actividadMedida: 50, viales: [{ vialId: "madre1" }, { vialId: "hijo1" }] }];
+    const user = userEvent.setup();
+    await abrirPickerYElegir(user, "ex1");
+    expect(await screen.findByText(/viene de un vial HIJO/)).toBeTruthy();
+  });
+
+  test("vial de origen no encontrado (dato corrupto o fuera de ventana) -- sin aviso, sin crash", async () => {
+    actasI131PorTipo.i131_vial = [];
+    actasI131PorTipo.i131_extraccion = [{ id: "ex1", tipo: "i131_extraccion", fecha: new Date(), actividadMedida: 50, viales: [{ vialId: "vial-inexistente" }] }];
+    const user = userEvent.setup();
+    await abrirPickerYElegir(user, "ex1");
+    expect(screen.queryByText(/viene de un vial HIJO/)).toBeNull();
+  });
+});
+
+// Punto 5 -- resolver dinámicamente a qué lote quedó vinculada una Dosis de
+// barrido corporal/SPECT-CT ya guardada (antes, siempre "—" fijo -- ver el
+// comentario viejo de detalleRegistro, confirmado desactualizado). i131_barrido
+// (el tipo VIEJO, sin requiereExtraccion) sigue en "—" sin cambios -- son 2
+// tipos distintos que antes compartían la misma rama.
+describe("TabPacientes -- Commit 1 (10/12), punto 5: lote vinculado de Dosis de barrido corporal/SPECT-CT en el listado", () => {
+  afterEach(() => { actasI131PorTipo = {}; actasI131Callbacks = {}; anulacionesParaTest = []; });
+
+  test("con extracción real vinculada -- muestra 'Lote: <lote del vial>'", async () => {
+    actasI131PorTipo.i131_vial = [{ id: "v1", sedeId: "central", lote: "LOTE-BARRIDO-1", fechaCalibracion: new Date() }];
+    actasI131PorTipo.i131_extraccion = [{ id: "ex1", tipo: "i131_extraccion", fecha: new Date(), actividadMedida: 50, viales: [{ vialId: "v1" }] }];
+    actasI131PorTipo.i131_dosis_barrido = [{
+      id: "db1", tipo: "i131_dosis_barrido", sedeId: "central", pacienteFicha: "1", pacienteNombre: "Paciente Test", pacienteDni: "11111111",
+      fecha: new Date(), extraccionId: "ex1", actividadAdministrada: 1, unidadActividad: "mCi", usuarioNombre: "Tec",
+    }];
+    render(<TabPacientes catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} nav={null} />);
+    expect(await screen.findByText("Lote: LOTE-BARRIDO-1")).toBeTruthy();
+  });
+
+  test("con cápsula de stock vinculada (usoCapsulaDe) -- muestra el lote de la cápsula", async () => {
+    actasI131PorTipo.i131_vial = [{ id: "cap1", sedeId: "central", lote: "CAPSULA-BARRIDO-1", forma: "capsula", fechaCalibracion: new Date() }];
+    actasI131PorTipo.i131_extraccion = [{ id: "uso1", tipo: "i131_extraccion", fecha: new Date(), actividadMedida: 1, usoCapsulaDe: "cap1", viales: [{ vialId: "cap1" }] }];
+    actasI131PorTipo.i131_dosis_barrido = [{
+      id: "db2", tipo: "i131_dosis_barrido", sedeId: "central", pacienteFicha: "2", pacienteNombre: "Paciente Cápsula", pacienteDni: "22222222",
+      fecha: new Date(), extraccionId: "uso1", actividadAdministrada: 1, unidadActividad: "mCi", usuarioNombre: "Tec",
+    }];
+    render(<TabPacientes catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} nav={null} />);
+    expect(await screen.findByText("Lote: CAPSULA-BARRIDO-1")).toBeTruthy();
+  });
+
+  test("sinExtraccionVial (cápsula sellada, legado) -- sigue en '—', caso legítimo sin vial", async () => {
+    actasI131PorTipo.i131_dosis_barrido = [{
+      id: "db3", tipo: "i131_dosis_barrido", sedeId: "central", pacienteFicha: "3", pacienteNombre: "Paciente Legado", pacienteDni: "33333333",
+      fecha: new Date(), sinExtraccionVial: true, actividadAdministrada: 1, unidadActividad: "mCi", usuarioNombre: "Tec",
+    }];
+    render(<TabPacientes catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} nav={null} />);
+    // findAllByText, no findByText -- el nombre se repite (fila de escritorio
+    // + tarjeta mobile, ambas siempre en el DOM).
+    await screen.findAllByText("Paciente Legado");
+    expect(screen.getAllByText("—").length).toBeGreaterThan(0);
+  });
+
+  test("extraccionId roto (doc inexistente o fuera de ventana) -- '—', nunca crash", async () => {
+    actasI131PorTipo.i131_dosis_barrido = [{
+      id: "db4", tipo: "i131_dosis_barrido", sedeId: "central", pacienteFicha: "4", pacienteNombre: "Paciente Roto", pacienteDni: "44444444",
+      fecha: new Date(), extraccionId: "ex-inexistente", actividadAdministrada: 1, unidadActividad: "mCi", usuarioNombre: "Tec",
+    }];
+    render(<TabPacientes catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} nav={null} />);
+    expect((await screen.findAllByText("Paciente Roto")).length).toBeGreaterThan(0); // no crashea
+    expect(screen.getAllByText("—").length).toBeGreaterThan(0);
+  });
+
+  test("i131_barrido (tipo viejo, sin requiereExtraccion) -- sigue en '—' sin cambios, aunque tenga extraccionId por error de datos", async () => {
+    actasI131PorTipo.i131_vial = [{ id: "v1", sedeId: "central", lote: "NUNCA-DEBERIA-VERSE", fechaCalibracion: new Date() }];
+    actasI131PorTipo.i131_extraccion = [{ id: "ex1", tipo: "i131_extraccion", fecha: new Date(), actividadMedida: 50, viales: [{ vialId: "v1" }] }];
+    actasI131PorTipo.i131_barrido = [{
+      id: "barr1", tipo: "i131_barrido", sedeId: "central", pacienteFicha: "5", pacienteNombre: "Paciente Barrido Viejo", pacienteDni: "55555555",
+      fecha: new Date(), extraccionId: "ex1", actividadAdministrada: 1, unidadActividad: "uCi", usuarioNombre: "Tec",
+    }];
+    render(<TabPacientes catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} nav={null} />);
+    await screen.findAllByText("Paciente Barrido Viejo");
+    expect(screen.queryByText("Lote: NUNCA-DEBERIA-VERSE")).toBeNull();
+  });
+});
