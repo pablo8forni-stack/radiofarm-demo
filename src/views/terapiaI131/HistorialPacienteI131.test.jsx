@@ -152,3 +152,44 @@ describe("HistorialPacienteI131 -- Promise.allSettled, timeout por consulta y av
     expect(primerasLineas).toContain("Resultado %Captación");
   });
 });
+
+// Commit 3 "Barrido corporal / SPECT-CT I-131" (10/12, aprobado por Pablo)
+// -- consumidor nuevo encontrado: la insignia y el CSV de este historial
+// usaban TIPO_LABEL_I131[a.tipo] directo, ahora pasan por tipoLabelInfo(a).
+describe("HistorialPacienteI131 -- Commit 3 (10/12): Barrido corporal / SPECT-CT I-131", () => {
+  function implConDosisBarrido(overrides) {
+    return (tipo) => {
+      if (tipo === "i131_dosis_barrido") {
+        return Promise.resolve({
+          docs: [{
+            id: "db1", tipo, pacienteDni: "12345678", pacienteNombre: "Paciente Test", sedeNombre: "Central",
+            fecha: new Date(2026, 0, 1), usuarioNombre: "Técnica Test", actividadAdministrada: 1.5, unidadActividad: "mCi",
+            ...overrides,
+          }],
+          fromCache: false,
+        });
+      }
+      return Promise.resolve({ docs: [], fromCache: false });
+    };
+  }
+
+  test("subtipoBarrido:'spect_ct' -- insignia 'Dosis para SPECT-CT I-131'", async () => {
+    impl = implConDosisBarrido({ subtipoBarrido: "spect_ct" });
+    await abrir();
+    expect(screen.getByText("Dosis para SPECT-CT I-131")).toBeTruthy();
+  });
+
+  test("SIN subtipoBarrido (acta vieja) -- insignia 'Dosis para barrido corporal', nunca crashea", async () => {
+    impl = implConDosisBarrido({});
+    await abrir();
+    expect(screen.getByText("Dosis para barrido corporal")).toBeTruthy();
+  });
+
+  test("CSV -- la columna de tipo refleja 'Dosis para SPECT-CT I-131'", async () => {
+    impl = implConDosisBarrido({ subtipoBarrido: "spect_ct" });
+    const user = userEvent.setup();
+    await abrir();
+    await user.click(screen.getByText("↓ Descargar historial de este paciente"));
+    expect(archivosDescargados[0].contenido).toContain("Dosis para SPECT-CT I-131");
+  });
+});

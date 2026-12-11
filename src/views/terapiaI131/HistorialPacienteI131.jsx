@@ -6,7 +6,7 @@ import { fmtTs, fmtHora } from "../../helpers/formato.js";
 import { descargarArchivo } from "../../helpers/descargarArchivo.js";
 import { actasPorPacienteDni } from "../../services/firestore/actas.js";
 import { esErrorDePermiso, esErrorSinConexion } from "../../helpers/erroresRed.js";
-import { TIPO_LABEL_I131, MOMENTO_LABEL } from "../../constants/tipoI131.js";
+import { TIPO_LABEL_I131, MOMENTO_LABEL, tipoLabelInfo } from "../../constants/tipoI131.js";
 import { etiquetaSitioInyeccionDeActa } from "../../constants/sitioInyeccion.js";
 
 // Historial completo de I-131 por paciente (Parte C, para auditorías ARN) --
@@ -82,7 +82,7 @@ function filaCSV(a) {
   const d = a.fecha?.toDate ? a.fecha.toDate() : new Date(a.fecha);
   return [
     d.toLocaleDateString("es-AR"), fmtHora(a.fecha),
-    a.sedeNombre, TIPO_LABEL_I131[a.tipo]?.label || a.tipo,
+    a.sedeNombre, tipoLabelInfo(a)?.label || a.tipo,
     a.pacienteFicha || "—", a.pacienteNombre, a.pacienteDni, a.medicoResponsable || "—",
     a.actividadAdministrada ?? a.actividadCalibrada ?? "—", a.unidadActividad || (a.tipo === "i131_mibg" ? "mCi" : "—"), a.lote || a.numeroLote || "—", a.indicacion || "—",
     a.dosisActaId || "—", a.momento ? (MOMENTO_LABEL[a.momento] || a.momento) : "—",
@@ -225,7 +225,7 @@ export function HistorialPacienteI131({ open, dni, sedeId, esAdmin, onClose, onT
 
             <div className="flex flex-col divide-y divide-gray-100 border border-gray-100 rounded-xl">
               {actas.map((a) => {
-                const tipo = TIPO_LABEL_I131[a.tipo];
+                const tipo = tipoLabelInfo(a);
                 return (
                   <div key={a.id} className="p-3 flex flex-col gap-1">
                     <div className="flex items-center justify-between gap-2 flex-wrap">

@@ -12,12 +12,14 @@ function listenerCon(cb, datos = []) {
 
 let actasCaptacion = [];
 let actasMibg = [];
+let actasDosisBarrido = [];
 let anulacionesParaTest = [];
 
 vi.mock("../../services/firestore/actas.js", () => ({
   listenActas: (tipo, cb) => {
     if (tipo === "i131_captacion") return listenerCon(cb, actasCaptacion);
     if (tipo === "i131_mibg") return listenerCon(cb, actasMibg);
+    if (tipo === "i131_dosis_barrido") return listenerCon(cb, actasDosisBarrido);
     return listenerCon(cb, []);
   },
   actasPorRango: vi.fn(async () => []),
@@ -47,7 +49,7 @@ const ACTA_MIBG = {
   fecha: new Date(), mibgLoteId: "lote-mibg-paso-t", actividadCalibrada: 20, numeroLote: "MIBG-1", usuarioNombre: "Tec",
 };
 
-afterEach(() => { actasCaptacion = []; actasMibg = []; anulacionesParaTest = []; });
+afterEach(() => { actasCaptacion = []; actasMibg = []; actasDosisBarrido = []; anulacionesParaTest = []; });
 
 // Paso T (19/11): mismo gate que TabPacientes.jsx (ModalAnularActa.jsx,
 // acta.pacienteFicha) -- este test cubre la pantalla de I-131, que NUNCA
@@ -334,5 +336,65 @@ describe("TabRegistrosI131 -- Paso CSV con anuladas", () => {
 
     const boton = await screen.findByRole("button", { name: "↓ CSV (error)" });
     expect(boton.disabled).toBe(true);
+  });
+});
+
+// Commit 3 "Barrido corporal / SPECT-CT I-131" (10/12, aprobado por Pablo)
+// -- consumidor nuevo encontrado: badges, filaCSV, toast de anulación y
+// resumen del modal usaban TIPO_LABEL_I131[a.tipo] directo, ahora pasan por
+// tipoLabelInfo(a).
+describe("TabRegistrosI131 -- Commit 3 (10/12): Barrido corporal / SPECT-CT I-131", () => {
+  function actaDosisBarrido(overrides = {}) {
+    return {
+      id: "db1", tipo: "i131_dosis_barrido", sedeId: "central", pacienteFicha: "910",
+      pacienteNombre: "Paciente DB Test", pacienteDni: "40111444",
+      fecha: new Date(), actividadAdministrada: 1.5, unidadActividad: "mCi", usuarioNombre: "Tec",
+      ...overrides,
+    };
+  }
+  function columnas(contenido) {
+    const [header, fila] = contenido.split("\r\n");
+    return { columnasHeader: header.split("\t"), columnasFila: fila.split("\t") };
+  }
+  function porHeader(columnasHeader, columnasFila, nombre) {
+    return columnasFila[columnasHeader.indexOf(nombre)];
+  }
+
+  test("subtipoBarrido:'spect_ct' -- insignia 'Dosis para SPECT-CT I-131'", async () => {
+    actasDosisBarrido = [actaDosisBarrido({ subtipoBarrido: "spect_ct" })];
+    render(<TabRegistrosI131 catalogo={catalogo} usuario={admin} esAdmin onToast={vi.fn()} />);
+    expect((await screen.findAllByText("Dosis para SPECT-CT I-131")).length).toBeGreaterThan(0);
+  });
+
+  test("SIN subtipoBarrido (acta vieja) -- insignia 'Dosis para barrido corporal', nunca crashea", async () => {
+    actasDosisBarrido = [actaDosisBarrido()];
+    render(<TabRegistrosI131 catalogo={catalogo} usuario={admin} esAdmin onToast={vi.fn()} />);
+    expect((await screen.findAllByText("Dosis para barrido corporal")).length).toBeGreaterThan(0);
+  });
+
+  test("CSV -- columna 'Tipo' refleja 'Dosis para SPECT-CT I-131'", async () => {
+    actasDosisBarrido = [actaDosisBarrido({ subtipoBarrido: "spect_ct" })];
+    const { descargarArchivo } = await import("../../helpers/descargarArchivo.js");
+    const user = userEvent.setup();
+    render(<TabRegistrosI131 catalogo={catalogo} usuario={admin} esAdmin onToast={vi.fn()} />);
+    await user.click(await screen.findByRole("button", { name: "↓ CSV" }));
+    const { columnasHeader, columnasFila } = columnas(descargarArchivo.mock.calls[0][0]);
+    expect(porHeader(columnasHeader, columnasFila, "Tipo")).toBe("Dosis para SPECT-CT I-131");
+  });
+
+  test("toast de anulación -- usa el texto del subtipo elegido, no el genérico", async () => {
+    actasDosisBarrido = [actaDosisBarrido({ subtipoBarrido: "spect_ct" })];
+    const onToast = vi.fn();
+    const user = userEvent.setup();
+    render(<TabRegistrosI131 catalogo={catalogo} usuario={admin} esAdmin onToast={onToast} />);
+    const botonAnular = (await screen.findAllByRole("button", { name: "Anular" }))[0];
+    await user.click(botonAnular);
+    await user.type(screen.getByPlaceholderText("Ej: Error en la dosis cargada, paciente equivocado..."), "Motivo DB");
+    // acta.pacienteFicha presente -- el selector de tipo de anulación
+    // aparece y hay que elegirlo antes de poder confirmar (mismo gate ya
+    // probado en "Paso T" más arriba en este archivo).
+    await user.click(screen.getByRole("button", { name: "Error de carga (mismo paciente)" }));
+    await user.click(screen.getByRole("button", { name: "Confirmar anulación" }));
+    expect(onToast.mock.calls.some(([msg]) => msg.includes("Dosis para SPECT-CT I-131 anulado"))).toBe(true);
   });
 });

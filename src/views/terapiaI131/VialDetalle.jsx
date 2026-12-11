@@ -8,7 +8,7 @@ import { addActaI131Extraccion, actasDesdeFecha } from "../../services/firestore
 import { diasTranscurridos, actividadRestante, volumenExtraidoDe, calcularDesglosePorVial, fechaMenosMargenDias } from "../../helpers/decaimientoI131.js";
 import { DesgloseCalculo, AvisoGuiaNoOficial } from "./DesgloseCalculo.jsx";
 import { CurvaDecaimiento } from "./CurvaDecaimiento.jsx";
-import { CATEGORIA_VIAL_LABEL, categoriaVial, esVialLegado, TIPO_LABEL_I131 } from "../../constants/tipoI131.js";
+import { CATEGORIA_VIAL_LABEL, categoriaVial, esVialLegado, tipoLabelInfo } from "../../constants/tipoI131.js";
 import { microCiAMCi, pareceErrorDeUnidad, fmtOficialDosUnidades } from "../../helpers/unidadesI131.js";
 import { estadoCapsula } from "../../helpers/capsulaI131.js";
 import { normalizarFicha } from "../../helpers/fichaPaciente.js";
@@ -664,7 +664,7 @@ export function VialDetalle({ vial, estaDecaido, anulacionVial, todosLosViales, 
                   const vinc = extraccionesVinculadas.get(e.id);
                   return (
                     <div className="text-xs text-blue-700 bg-blue-50 border border-blue-100 rounded-lg px-2 py-1 w-fit">
-                      → Administrada a {vinc.pacienteNombre} (Ficha {vinc.pacienteFicha || "—"}) · {TIPO_LABEL_I131[vinc.tipo]?.label || vinc.tipo}
+                      → Administrada a {vinc.pacienteNombre} (Ficha {vinc.pacienteFicha || "—"}) · {tipoLabelInfo(vinc)?.label || vinc.tipo}
                     </div>
                   );
                 })()}

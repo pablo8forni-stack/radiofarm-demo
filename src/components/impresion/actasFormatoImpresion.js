@@ -1,4 +1,4 @@
-import { TIPO_LABEL_I131 } from "../../constants/tipoI131.js";
+import { tipoLabelInfo } from "../../constants/tipoI131.js";
 import { fmtHora } from "../../helpers/formato.js";
 
 // Formato compartido por los documentos impresos -- deliberadamente
@@ -8,7 +8,8 @@ import { fmtHora } from "../../helpers/formato.js";
 // unificarlas, es un refactor aparte.
 
 export function tipoTextoCSV(a, catalogo) {
-  if (TIPO_LABEL_I131[a.tipo]) return TIPO_LABEL_I131[a.tipo].label;
+  const info = tipoLabelInfo(a);
+  if (info) return info.label;
   if (a.isotopoId && a.isotopoId !== "tc99m") {
     return catalogo.radioisotopos?.find((i) => i.id === a.isotopoId)?.nombre || a.isotopoId;
   }

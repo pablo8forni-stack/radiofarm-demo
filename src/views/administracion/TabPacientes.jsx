@@ -19,7 +19,7 @@ import { registrarLog } from "../../helpers/debugLog.js";
 import { farmsDeSede } from "../../helpers/stock.js";
 import { normalizarFicha, compararPorSedeYFichaDescendente } from "../../helpers/fichaPaciente.js";
 import { crearGuardDeSecuencia } from "../../helpers/guardSecuencia.js";
-import { TIPO_LABEL_I131 } from "../../constants/tipoI131.js";
+import { SUBTIPO_BARRIDO_LABEL, tipoLabelInfo } from "../../constants/tipoI131.js";
 import { UMBRAL_SOSPECHA } from "../../helpers/huecosFicha.js";
 import { TEXTO_SIN_RADIOFARMACO } from "../../constants/sinRadiofarmaco.js";
 import { SITIOS_INYECCION, etiquetaSitioInyeccionDeActa } from "../../constants/sitioInyeccion.js";
@@ -128,7 +128,18 @@ const TIPOS_I131 = [
   // "diagnostico" que va en mCi -- ver guardar()/el label condicional más
   // abajo, y esTipoDosisI131/i131_dosis_barrido en firestore.rules (ramas
   // separadas ahí también, ya no comparte esTipoDiagnosticoI131).
-  { id: "dosis_barrido", label: "Dosis de barrido corporal", categoria: "diagnostico", requierePermiso: true, sinVinculoDosis: true, requiereExtraccion: true, unidadMci: true, fn: addActaI131DosisBarrido },
+  // Commit 3 (10/12) -- label renombrado a "Dosis para barrido corporal"
+  // (igual que SUBTIPO_BARRIDO_LABEL.barrido.label, ver constants/tipoI131.js)
+  // -- esta es la opción GENÉRICA de "Tipo de registro", elegida ANTES de
+  // que exista ningún subtipoBarrido; una vez adentro, el <Sel> nuevo
+  // "Barrido corporal" / "SPECT-CT I-131" decide el subtipo real de la
+  // acta. Sigue siendo UN solo tipo (i131_dosis_barrido), nunca 2.
+  // Ajuste de Pablo (post-Commit 3): el texto de ESTA opción (elegida antes
+  // de que exista ningún subtipoBarrido) nombra los 2 subtipos, para que la
+  // técnica sepa que SPECT-CT está ahí -- único lugar que dice esto así.
+  // Insignias/libros/impresos/CSV/toast siguen mostrando el subtipo real de
+  // CADA acta vía tipoLabelInfo(a)/SUBTIPO_BARRIDO_LABEL, sin tocar.
+  { id: "dosis_barrido", label: "Dosis para barrido corporal / SPECT-CT", categoria: "diagnostico", requierePermiso: true, sinVinculoDosis: true, requiereExtraccion: true, unidadMci: true, fn: addActaI131DosisBarrido },
   { id: "mibg", label: "MIBG", categoria: "mibg", requierePermiso: false, fn: null },
   { id: "captacion", label: "Captación", categoria: "diagnostico", requierePermiso: true, fn: addActaI131Captacion },
   { id: "centellograma", label: "Centellograma", categoria: "diagnostico", requierePermiso: true, fn: addActaI131Centellograma },
@@ -428,6 +439,12 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
   const [actividadAdministrada, setActividadAdministrada] = useState("");
   const [indicacion, setIndicacion] = useState("");
   const [dosisVinculada, setDosisVinculada] = useState("");
+  // subtipoBarrido (Commit 3, 10/12, aprobado por Pablo) -- obligatorio
+  // SOLO para dosis_barrido ("" = todavía sin elegir, arranca vacío a
+  // propósito -- pedido explícito, nunca precargado). Se resetea al
+  // cambiar de "Tipo de registro" (ver el useEffect de abajo) y en
+  // limpiarForm().
+  const [subtipoBarrido, setSubtipoBarrido] = useState("");
   const [dosisI131, setDosisI131] = useState([]);
   const [dosisBarridoI131, setDosisBarridoI131] = useState([]);
   // Vínculo lote-paciente (Dosis ablativa/Dosis terapéutica/Dosis de
@@ -918,7 +935,7 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
     setSitioInyeccion(""); setSitioInyeccionOtro(""); setPermiteSitioNR(false);
     setReemplazaA(null);
     setMostrarIsotopo(false); setIsotopoId("tc99m"); setMedicoResponsable("");
-    setTipoI131("barrido"); setActividadAdministrada(""); setIndicacion(""); setDosisVinculada(""); setMibgLoteSeleccionado(""); setLutecioLoteSeleccionado("");
+    setTipoI131("barrido"); setActividadAdministrada(""); setIndicacion(""); setDosisVinculada(""); setMibgLoteSeleccionado(""); setLutecioLoteSeleccionado(""); setSubtipoBarrido("");
     setExtraccionVinculada(""); setSinExtraccionVial(false); setCapsulaElegida("");
     setVerTodoElStock(false); setConfirmoSinMarcacion(false); setSinRadiofarmaco(false);
     setAtrasoDetectado(false); setModoManual(false); setFechaRealAtencion(""); setFechaRealAtencionTocada(false);
@@ -1294,6 +1311,11 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
         usuarioNombre: usuario.nombre, usuarioEmail: usuario.email, observacion: obs.trim(),
       };
       if (tipoI131Actual.requierePermiso && !puedeCargarDosisI131) return;
+      // Commit 3 "Barrido corporal / SPECT-CT" (10/12, aprobado por Pablo) --
+      // selector obligatorio, SOLO para dosis_barrido. Mismo freno que el
+      // disabled de Guardar más abajo, acá también por si guardar() se
+      // llegara a invocar de otra forma en el futuro.
+      if (tipoI131Actual.id === "dosis_barrido" && !subtipoBarrido) return;
       // XOR de 3 (Etapa B3, 29/11) -- extracción real / "cápsula sellada"
       // (legado) / cápsula de stock, exactamente UNA, nunca ninguna ni 2+.
       // Mismo freno que el disabled de Guardar más abajo, acá también por
@@ -1339,6 +1361,12 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
           // cargado de un tipo diagnóstico anterior en la misma sesión del
           // form -- no tiene sentido vincular una dosis a este tipo.
           dosisActaId: tipoI131Actual.sinVinculoDosis ? null : (dosisVinculada || null),
+          // subtipoBarrido (Commit 3, 10/12) -- SOLO para dosis_barrido,
+          // spread condicional (nunca un campo undefined explícito en
+          // Firestore, mismo criterio que pacienteFicha/sedeNombre en todo
+          // este archivo). Obligatorio para este tipo (ver el return de
+          // arriba y el disabled de Guardar) -- nunca llega acá vacío.
+          ...(tipoI131Actual.id === "dosis_barrido" ? { subtipoBarrido } : {}),
         };
         const promesa = capsulaSeleccionada
           ? crearDosisConUsoCapsula({
@@ -1350,7 +1378,11 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
         promesa
           .then(() => { ultimaFichaGuardadaRef.current = { sedeId, numero: parseInt(fichaNormalizada, 10) }; })
           .catch((e) => onToast(mensajeErrorGuardado(e, "No se pudo guardar el registro"), "error", 12000));
-        onToast(`${tipoI131Actual.label} registrado — consultalo en la pestaña Gestión I-131`);
+        // Commit 3 -- el toast dice el SUBTIPO elegido para dosis_barrido
+        // (pedido explícito de Pablo), no el label genérico de la pestaña
+        // ("Dosis para barrido corporal", que es sólo el nombre del <option>
+        // de "Tipo de registro" -- ver TIPOS_I131 y SUBTIPO_BARRIDO_LABEL).
+        onToast(`${tipoI131Actual.id === "dosis_barrido" ? SUBTIPO_BARRIDO_LABEL[subtipoBarrido].label : tipoI131Actual.label} registrado — consultalo en la pestaña Gestión I-131`);
       } else if (tipoI131Actual.categoria === "mibg") {
         // A diferencia del resto (fire-and-forget, offline-safe), esto es
         // una transacción real -- puede fallar de verdad si otra técnica
@@ -1611,7 +1643,8 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
   // (helpers/formato no lo exporta, es chico y sólo se usa acá). null = sin
   // badge (Tc-99m, caso habitual, no aporta nada verlo marcado en cada fila).
   function tipoInfo(a) {
-    if (TIPO_LABEL_I131[a.tipo]) return TIPO_LABEL_I131[a.tipo];
+    const info = tipoLabelInfo(a);
+    if (info) return info;
     const iso = nombreIsotopo(a);
     return iso ? { label: iso, color: "purple" } : null;
   }
@@ -1807,7 +1840,7 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
   }
 
   function tipoTextoCSV(a) {
-    return TIPO_LABEL_I131[a.tipo]?.label || nombreIsotopo(a) || "Tc-99m";
+    return tipoLabelInfo(a)?.label || nombreIsotopo(a) || "Tc-99m";
   }
 
   // "Reemplaza" (Paso CSV con anuladas, guard pedido por Pablo): fichaIntentoNro
@@ -2150,7 +2183,7 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
                 decide qué hacer con el dato. Ver avisoI131Previo más arriba. */}
             {avisoI131Previo && (
               <div className="sm:col-span-2 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 text-sm text-amber-700">
-                Este DNI tiene un registro de I-131 del {fmtTs(avisoI131Previo.fecha)} — {TIPO_LABEL_I131[avisoI131Previo.tipo]?.label || avisoI131Previo.tipo}.
+                Este DNI tiene un registro de I-131 del {fmtTs(avisoI131Previo.fecha)} — {tipoLabelInfo(avisoI131Previo)?.label || avisoI131Previo.tipo}.
               </div>
             )}
             {/* Peso/Talla: para Tc-99m/Lutecio-177, opcionales, igual que
@@ -2259,7 +2292,7 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
                 MIBG, como Barrido, no tiene ese gate (ver TIPOS_I131). */}
             {esI131 && (
               <div className="sm:col-span-2">
-                <Sel label="Tipo de registro" value={tipoI131} onChange={(e) => setTipoI131(e.target.value)}>
+                <Sel label="Tipo de registro" value={tipoI131} onChange={(e) => { setTipoI131(e.target.value); setSubtipoBarrido(""); }}>
                   {TIPOS_I131.map((t) => (
                     <option key={t.id} value={t.id} disabled={t.requierePermiso && !puedeCargarDosisI131}>
                       {t.label}{t.requierePermiso && !puedeCargarDosisI131 ? " (requiere acceso)" : ""}
@@ -2292,6 +2325,32 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
                   onChange={(e) => setActividadAdministrada(e.target.value)}
                   placeholder={tipoI131Actual.unidadMci ? "10" : "90"}
                 />
+                {/* subtipoBarrido (Commit 3, 10/12) -- obligatorio SOLO para
+                    dosis_barrido, arranca vacío a propósito (pedido
+                    explícito de Pablo, nunca precargado). Decide qué texto
+                    se guarda/muestra para ESTA acta (ver SUBTIPO_BARRIDO_LABEL/
+                    tipoLabelInfo, constants/tipoI131.js) -- sigue siendo
+                    UN solo tipo (i131_dosis_barrido), nunca 2. */}
+                {tipoI131Actual.id === "dosis_barrido" && (
+                  <div className="sm:col-span-2">
+                    <Sel label="Barrido corporal o SPECT-CT (obligatorio)" value={subtipoBarrido} onChange={(e) => setSubtipoBarrido(e.target.value)}>
+                      <option value="">Seleccionar...</option>
+                      <option value="barrido">Barrido corporal</option>
+                      <option value="spect_ct">SPECT-CT I-131</option>
+                    </Sel>
+                    {/* Aviso NO bloqueante (pedido explícito de Pablo) --
+                        SPECT-CT I-131 se administra habitualmente entre 1 y
+                        2 mCi; fuera de ese rango se avisa pero se deja
+                        guardar igual, sin tocar el disabled de Guardar.
+                        Nunca aplica a "barrido" (Pablo: "sin aviso para
+                        barrido") ni mientras el campo está vacío. No se
+                        registra la hora del estudio (24/48h) -- pedido
+                        explícito de Pablo, sin campo nuevo para eso. */}
+                    {subtipoBarrido === "spect_ct" && actividadAdministrada && (parseFloat(actividadAdministrada) < 1 || parseFloat(actividadAdministrada) > 2) && (
+                      <p className="text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 mt-2">SPECT-CT I-131 se administra habitualmente entre 1 y 2 mCi -- revisá la actividad antes de guardar. Se guarda igual, sin ocultar la diferencia.</p>
+                    )}
+                  </div>
+                )}
                 {/* Dosis de barrido corporal nunca vincula a una dosis
                     anterior (no hay ninguna que vincular) -- único caso
                     dentro de "diagnostico" que oculta este picker, ver
@@ -2654,6 +2713,9 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
                 ? ((tipoI131Actual.requierePermiso && !puedeCargarDosisI131) ||
                    (tipoI131Actual.categoria !== "barrido" && !actividadAdministrada) ||
                    (tipoI131Actual.categoria === "dosis" && !capsulaSeleccionada && !lote.trim()) ||
+                   // subtipoBarrido (Commit 3) -- obligatorio SOLO para
+                   // dosis_barrido, mismo freno que el return de guardar().
+                   (tipoI131Actual.id === "dosis_barrido" && !subtipoBarrido) ||
                    (tipoI131Actual.categoria === "mibg" && (mibg.cargando || !mibgLoteSeleccionado)) ||
                    // XOR de 3 (Etapa B3): exactamente una de las 3 opciones.
                    (tipoI131Actual.requiereExtraccion && [!!extraccionVinculada, !!sinExtraccionVial, !!capsulaElegida].filter(Boolean).length !== 1) ||

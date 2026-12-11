@@ -676,6 +676,11 @@ describe("TabPacientes -- 'Cápsula de stock' (Etapa B3)", () => {
     await user.click(screen.getByText("¿Es un caso distinto a Tc-99m?"));
     await user.selectOptions(labelInput("Isótopo"), "i131");
     await user.selectOptions(labelInput("Tipo de registro"), tipo);
+    // Commit 3 (10/12) -- subtipoBarrido ahora es obligatorio para
+    // dosis_barrido; estos tests prueban el mecanismo de cápsula, no el
+    // selector nuevo (que tiene su propio describe aparte) -- se elige
+    // "barrido" por defecto para no romper el flujo de Guardar de cada uno.
+    if (tipo === "dosis_barrido") await user.selectOptions(labelInput("Barrido corporal o SPECT-CT (obligatorio)"), "barrido");
   }
   async function elegirFechaReal(valorDatetimeLocal) {
     fireEvent.click(screen.getByText("Es una carga con fecha distinta"));
@@ -3602,5 +3607,228 @@ describe("TabPacientes -- Commit 2a (revisión): XOR al confirmar y vínculo des
     // ya no corresponde.
     await user.selectOptions(labelInput("Extracción relacionada"), "ex-otra");
     expect(screen.queryByText(/La ficha cambió desde que vinculaste/)).toBeNull();
+  });
+});
+
+// Commit 3 "Barrido corporal / SPECT-CT I-131" (10/12, aprobado por Pablo)
+// -- sigue siendo UN solo tipo (i131_dosis_barrido), nunca 2: subtipoBarrido
+// ("barrido" | "spect_ct") decide qué texto mostrar/guardar. Ausente (acta
+// vieja, de antes de este campo) = "barrido" siempre.
+describe("TabPacientes -- Commit 3 (10/12): selector Barrido corporal / SPECT-CT I-131", () => {
+  const LABEL_SEL = "Barrido corporal o SPECT-CT (obligatorio)";
+  async function abrirYElegirIsotopoI131(user) {
+    render(<TabPacientes catalogo={catalogo} usuario={usuarioConAccesoI131} esAdmin={false} onToast={vi.fn()} nav={null} />);
+    await user.click(await screen.findByText("+ Manual"));
+    await user.click(screen.getByText("¿Es un caso distinto a Tc-99m?"));
+    await user.selectOptions(labelInput("Isótopo"), "i131");
+  }
+  afterEach(() => { actasI131PorTipo = {}; actasI131Callbacks = {}; anulacionesParaTest = []; });
+
+  test("el selector aparece SOLO para dosis_barrido, con las 2 opciones pedidas", async () => {
+    const user = userEvent.setup();
+    await abrirYElegirIsotopoI131(user);
+    await user.selectOptions(labelInput("Tipo de registro"), "ablativa");
+    expect(screen.queryByText(LABEL_SEL)).toBeNull();
+
+    await user.selectOptions(labelInput("Tipo de registro"), "dosis_barrido");
+    expect(screen.getByText(LABEL_SEL)).toBeTruthy();
+    const opciones = Array.from(labelInput(LABEL_SEL).querySelectorAll("option")).map((o) => o.value);
+    expect(opciones).toEqual(["", "barrido", "spect_ct"]);
+  });
+
+  // Ajuste de Pablo (post-Commit 3) -- único lugar que nombra los 2
+  // subtipos juntos: la opción de "Tipo de registro" (elegida ANTES de que
+  // exista ningún subtipoBarrido), para que la técnica sepa que SPECT-CT
+  // está ahí. Insignias/CSV/impresos/toast NO cambian -- siguen mostrando
+  // el subtipo real de cada acta vía tipoLabelInfo (ver los otros tests de
+  // este describe), nunca este texto combinado.
+  test("la opción 'Tipo de registro' para dosis_barrido dice 'Dosis para barrido corporal / SPECT-CT'", async () => {
+    const user = userEvent.setup();
+    await abrirYElegirIsotopoI131(user);
+    expect(screen.getByRole("option", { name: "Dosis para barrido corporal / SPECT-CT" })).toBeTruthy();
+    // Nunca el texto corto (ninguno de los 2 subtipos solos) en ESTA opción.
+    expect(screen.queryByRole("option", { name: "Dosis para barrido corporal" })).toBeNull();
+    expect(screen.queryByRole("option", { name: "Dosis para SPECT-CT I-131" })).toBeNull();
+  });
+
+  test("arranca VACÍO (nunca precargado) y bloquea Guardar hasta elegir", async () => {
+    const user = userEvent.setup();
+    await abrirYElegirIsotopoI131(user);
+    await user.selectOptions(labelInput("Tipo de registro"), "dosis_barrido");
+    expect(labelInput(LABEL_SEL).value).toBe("");
+
+    await user.type(labelInput("Actividad administrada (mCi)"), "1.5");
+    // Completa TODOS los demás campos obligatorios a propósito -- para que
+    // el único motivo posible de disabled=true, en el primer chequeo, sea
+    // el subtipo sin elegir (si no se aísla así, un mutation check que
+    // borre el chequeo de subtipoBarrido no lo detecta -- hallazgo real
+    // escribiendo este test).
+    await user.type(labelInput("N° de Ficha"), "10");
+    await user.type(labelInput("Apellido y nombre"), "Paciente Test");
+    await act(async () => {
+      resolverFichaIntentoDeferido.resolver({ intento: "1" });
+      await resolverFichaIntentoDeferido.promesa;
+    });
+    await user.type(labelInput("DNI"), "99999999");
+    await user.click(screen.getByText("Es una cápsula sellada (sin extracción de vial)").previousElementSibling);
+    expect(screen.getByText("Guardar registro").disabled).toBe(true); // falta elegir subtipo, todo lo demás ya está
+
+    await user.selectOptions(labelInput(LABEL_SEL), "barrido");
+    expect(screen.getByText("Guardar registro").disabled).toBe(false); // ahora sí, nada más lo bloquea
+  });
+
+  test("se resetea al cambiar 'Tipo de registro' y volver a dosis_barrido", async () => {
+    const user = userEvent.setup();
+    await abrirYElegirIsotopoI131(user);
+    await user.selectOptions(labelInput("Tipo de registro"), "dosis_barrido");
+    await user.selectOptions(labelInput(LABEL_SEL), "spect_ct");
+    expect(labelInput(LABEL_SEL).value).toBe("spect_ct");
+
+    await user.selectOptions(labelInput("Tipo de registro"), "ablativa");
+    await user.selectOptions(labelInput("Tipo de registro"), "dosis_barrido");
+    expect(labelInput(LABEL_SEL).value).toBe("");
+  });
+
+  async function guardarDosisBarrido(user, { subtipo, actividad = "1.5" }) {
+    await abrirYElegirIsotopoI131(user);
+    await user.selectOptions(labelInput("Tipo de registro"), "dosis_barrido");
+    await user.selectOptions(labelInput(LABEL_SEL), subtipo);
+    await user.type(labelInput("Actividad administrada (mCi)"), actividad);
+    await user.type(labelInput("N° de Ficha"), "10");
+    // Tipear en el próximo campo hace blur de la ficha (dispara chequearFicha) --
+    // mismo criterio ya usado en los tests de "Cápsula de stock" de este archivo.
+    await user.type(labelInput("Apellido y nombre"), "Paciente Test");
+    await act(async () => {
+      resolverFichaIntentoDeferido.resolver({ intento: "1" });
+      await resolverFichaIntentoDeferido.promesa;
+    });
+    await user.type(labelInput("DNI"), "99999999");
+    const checkbox = screen.getByText("Es una cápsula sellada (sin extracción de vial)").previousElementSibling;
+    await user.click(checkbox); // atajo -- XOR resuelto sin tener que armar una extracción de Parte A
+    await user.click(screen.getByText("Guardar registro"));
+  }
+
+  test("guarda subtipoBarrido correcto -- 'barrido' y 'spect_ct', por separado", async () => {
+    const mod = await import("../../services/firestore/actas.js");
+    let user = userEvent.setup();
+    await guardarDosisBarrido(user, { subtipo: "barrido" });
+    await waitFor(() => expect(mod.addActaI131DosisBarrido).toHaveBeenCalled());
+    expect(mod.addActaI131DosisBarrido.mock.calls[0][0].subtipoBarrido).toBe("barrido");
+
+    cleanup();
+    user = userEvent.setup();
+    await guardarDosisBarrido(user, { subtipo: "spect_ct" });
+    await waitFor(() => expect(mod.addActaI131DosisBarrido).toHaveBeenCalledTimes(2));
+    expect(mod.addActaI131DosisBarrido.mock.calls[1][0].subtipoBarrido).toBe("spect_ct");
+  });
+
+  test("el toast de guardado dice el SUBTIPO elegido, no el label genérico de la pestaña", async () => {
+    const onToast = vi.fn();
+    render(<TabPacientes catalogo={catalogo} usuario={usuarioConAccesoI131} esAdmin={false} onToast={onToast} nav={null} />);
+    await userEvent.setup().click(await screen.findByText("+ Manual"));
+    const user = userEvent.setup();
+    await user.click(screen.getByText("¿Es un caso distinto a Tc-99m?"));
+    await user.selectOptions(labelInput("Isótopo"), "i131");
+    await user.selectOptions(labelInput("Tipo de registro"), "dosis_barrido");
+    await user.selectOptions(labelInput(LABEL_SEL), "spect_ct");
+    await user.type(labelInput("Actividad administrada (mCi)"), "1.5");
+    await user.type(labelInput("N° de Ficha"), "10");
+    await user.type(labelInput("Apellido y nombre"), "Paciente Toast");
+    await act(async () => {
+      resolverFichaIntentoDeferido.resolver({ intento: "1" });
+      await resolverFichaIntentoDeferido.promesa;
+    });
+    await user.type(labelInput("DNI"), "99999999");
+    await user.click(screen.getByText("Es una cápsula sellada (sin extracción de vial)").previousElementSibling);
+    await user.click(screen.getByText("Guardar registro"));
+    await waitFor(() => expect(onToast).toHaveBeenCalledWith(expect.stringContaining("Dosis para SPECT-CT I-131 registrado")));
+  });
+
+  describe("aviso de rango (1 a 2 mCi, NO bloqueante, SOLO para spect_ct)", () => {
+    async function elegirSubtipoYActividad(user, subtipo, actividad) {
+      await abrirYElegirIsotopoI131(user);
+      await user.selectOptions(labelInput("Tipo de registro"), "dosis_barrido");
+      await user.selectOptions(labelInput(LABEL_SEL), subtipo);
+      await user.type(labelInput("Actividad administrada (mCi)"), actividad);
+    }
+    const TEXTO_AVISO = /se administra habitualmente entre 1 y 2 mCi/;
+
+    test("spect_ct DENTRO de 1-2 mCi -- sin aviso", async () => {
+      const user = userEvent.setup();
+      await elegirSubtipoYActividad(user, "spect_ct", "1.5");
+      expect(screen.queryByText(TEXTO_AVISO)).toBeNull();
+    });
+
+    test("spect_ct FUERA de 1-2 mCi (por debajo) -- aviso, Guardar NUNCA bloqueado por esto", async () => {
+      const user = userEvent.setup();
+      await elegirSubtipoYActividad(user, "spect_ct", "0.5");
+      expect(await screen.findByText(TEXTO_AVISO)).toBeTruthy();
+      // completar el resto para confirmar que ESTE aviso no es lo que bloquea.
+      await user.type(labelInput("N° de Ficha"), "10");
+      await user.type(labelInput("Apellido y nombre"), "Paciente Test");
+      await act(async () => {
+        resolverFichaIntentoDeferido.resolver({ intento: "1" });
+        await resolverFichaIntentoDeferido.promesa;
+      });
+      await user.type(labelInput("DNI"), "99999999");
+      await user.click(screen.getByText("Es una cápsula sellada (sin extracción de vial)").previousElementSibling);
+      expect(screen.getByText("Guardar registro").disabled).toBe(false);
+    });
+
+    test("spect_ct FUERA de 1-2 mCi (por arriba) -- aviso", async () => {
+      const user = userEvent.setup();
+      await elegirSubtipoYActividad(user, "spect_ct", "3");
+      expect(await screen.findByText(TEXTO_AVISO)).toBeTruthy();
+    });
+
+    test("'barrido' fuera de ese rango -- NUNCA aviso (sólo aplica a spect_ct)", async () => {
+      const user = userEvent.setup();
+      await elegirSubtipoYActividad(user, "barrido", "50");
+      expect(screen.queryByText(TEXTO_AVISO)).toBeNull();
+    });
+  });
+
+  describe("display de una acta ya guardada (insignia + CSV) -- Libro 2", () => {
+    function actaDosisBarrido(overrides = {}) {
+      return {
+        id: "db1", tipo: "i131_dosis_barrido", sedeId: "central",
+        pacienteFicha: "10", pacienteNombre: "Paciente DB", pacienteDni: "99999999",
+        fecha: new Date(), actividadAdministrada: 1.5, unidadActividad: "mCi", usuarioNombre: "Tec",
+        ...overrides,
+      };
+    }
+    afterEach(() => { actasI131PorTipo = {}; actasI131Callbacks = {}; anulacionesParaTest = []; });
+
+    test("subtipoBarrido:'spect_ct' -- insignia 'Dosis para SPECT-CT I-131'", async () => {
+      actasI131PorTipo.i131_dosis_barrido = [actaDosisBarrido({ subtipoBarrido: "spect_ct" })];
+      render(<TabPacientes catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} nav={null} />);
+      expect((await screen.findAllByText("Dosis para SPECT-CT I-131")).length).toBeGreaterThan(0);
+    });
+
+    test("SIN subtipoBarrido (acta vieja) -- insignia 'Dosis para barrido corporal', nunca crashea", async () => {
+      actasI131PorTipo.i131_dosis_barrido = [actaDosisBarrido()]; // sin el campo
+      render(<TabPacientes catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} nav={null} />);
+      expect((await screen.findAllByText("Dosis para barrido corporal")).length).toBeGreaterThan(0);
+    });
+
+    test("CSV: columna 'Tipo de registro' refleja el subtipo (spect_ct) y el fallback (ausente)", async () => {
+      actasI131PorTipo.i131_dosis_barrido = [
+        actaDosisBarrido({ id: "db-spect", pacienteFicha: "10", subtipoBarrido: "spect_ct" }),
+        actaDosisBarrido({ id: "db-vieja", pacienteFicha: "11" }),
+      ];
+      const { descargarArchivo } = await import("../../helpers/descargarArchivo.js");
+      const user = userEvent.setup();
+      render(<TabPacientes catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} nav={null} />);
+      await user.click(await screen.findByRole("button", { name: "↓ CSV" }));
+      const contenido = descargarArchivo.mock.calls[0][0];
+      const [header, ...filas] = contenido.split("\r\n");
+      const columnasHeader = header.split("\t");
+      const idxTipo = columnasHeader.indexOf("Tipo de registro");
+      const idxFicha = columnasHeader.indexOf("N° Ficha");
+      const filaSpect = filas.find((f) => f.split("\t")[idxFicha] === "10");
+      const filaVieja = filas.find((f) => f.split("\t")[idxFicha] === "11");
+      expect(filaSpect.split("\t")[idxTipo]).toBe("Dosis para SPECT-CT I-131");
+      expect(filaVieja.split("\t")[idxTipo]).toBe("Dosis para barrido corporal");
+    });
   });
 });

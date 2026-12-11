@@ -21,6 +21,31 @@ export const TIPO_LABEL_I131 = {
   i131_seguimiento_fin: { label: "Fin de seguimiento", color: "gray" },
 };
 
+// Commit 3 "Barrido corporal / SPECT-CT" (10/12, aprobado por Pablo) -- una
+// sola pestaña/tipo (i131_dosis_barrido sigue siendo UN solo tipo, NUNCA 2),
+// con un campo propio subtipoBarrido ("barrido" | "spect_ct") que decide
+// cuál de estos 2 textos mostrar en cada acta CONCRETA -- badges, Libro 2,
+// historial, impresos y CSV. Ausente/cualquier otro valor (acta vieja, de
+// antes de este campo) -> SIEMPRE "barrido" (decisión explícita de Pablo),
+// nunca un 3er texto genérico ni un crash. TIPO_LABEL_I131.i131_dosis_barrido
+// (arriba) queda SIN TOCAR -- sigue siendo el label genérico por tipo-id
+// puro (listas de tipos, filtros, agenda), nunca el de una acta concreta.
+export const SUBTIPO_BARRIDO_LABEL = {
+  barrido: { label: "Dosis para barrido corporal", color: "cyan" },
+  spect_ct: { label: "Dosis para SPECT-CT I-131", color: "cyan" },
+};
+
+// tipoLabelInfo(a) -- drop-in para cualquier lugar que hoy indexe
+// TIPO_LABEL_I131[a.tipo] con una ACTA CONCRETA (no con un tipo-id suelto de
+// una lista/filtro, que sigue usando TIPO_LABEL_I131 directo sin cambios).
+// Mismo shape ({label, color} o undefined) que TIPO_LABEL_I131[a.tipo] para
+// cualquier tipo que no sea i131_dosis_barrido -- reemplazo exacto, sin
+// comportamiento nuevo para el resto de los 9 tipos de este mapa.
+export function tipoLabelInfo(a) {
+  if (a.tipo === "i131_dosis_barrido") return SUBTIPO_BARRIDO_LABEL[a.subtipoBarrido] || SUBTIPO_BARRIDO_LABEL.barrido;
+  return TIPO_LABEL_I131[a.tipo];
+}
+
 // Terapéutico (dosis ablativa/hipertiroidismo) vs. diagnóstico (solución de
 // captación, ~10 mCi/100 mL) -- mismo modelo de vial+decaimiento para los
 // dos (ver TabStockViales.jsx), sólo se distinguen por este campo. Viales

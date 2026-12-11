@@ -30,3 +30,23 @@ describe("ImprimibleLibro2Pacientes -- columna Radiofármaco/Lote", () => {
     expect(container.textContent).not.toContain("Sin marcación de radiofármaco");
   });
 });
+
+// Commit 3 "Barrido corporal / SPECT-CT I-131" (10/12, aprobado por Pablo)
+// -- consumidor nuevo encontrado: tipoTextoCSV (actasFormatoImpresion.js),
+// usado por esta misma columna, ahora pasa por tipoLabelInfo(a).
+describe("ImprimibleLibro2Pacientes -- Commit 3 (10/12): Barrido corporal / SPECT-CT I-131", () => {
+  const actaDosisBarrido = {
+    id: "db1", tipo: "i131_dosis_barrido", fecha: ts, pacienteFicha: "200", pacienteNombre: "Paciente DB", pacienteDni: "2",
+    actividadAdministrada: 1.5, unidadActividad: "mCi", usuarioNombre: "Tec",
+  };
+
+  test("subtipoBarrido:'spect_ct' -- imprime 'Dosis para SPECT-CT I-131'", () => {
+    const { container } = renderLibro([{ ...actaDosisBarrido, subtipoBarrido: "spect_ct" }]);
+    expect(container.textContent).toContain("Dosis para SPECT-CT I-131");
+  });
+
+  test("SIN subtipoBarrido (acta vieja) -- imprime 'Dosis para barrido corporal', nunca crashea", () => {
+    const { container } = renderLibro([actaDosisBarrido]);
+    expect(container.textContent).toContain("Dosis para barrido corporal");
+  });
+});

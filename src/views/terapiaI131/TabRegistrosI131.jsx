@@ -9,7 +9,7 @@ import { fmtF, fmtTs, fmtHora, fmtFechaISO, hoy, agruparPorFecha } from "../../h
 import { descargarArchivo } from "../../helpers/descargarArchivo.js";
 import { compararPorSedeYFichaDescendente } from "../../helpers/fichaPaciente.js";
 import { listenActas, actasPorRango, anularActaTransaction, listenAnulacionesActas } from "../../services/firestore/actas.js";
-import { TIPO_LABEL_I131 } from "../../constants/tipoI131.js";
+import { TIPO_LABEL_I131, tipoLabelInfo } from "../../constants/tipoI131.js";
 import { etiquetaTipoAnulacion } from "../../constants/tipoAnulacion.js";
 
 const TIPOS_I131 = ["i131_ablativa", "i131_dosis", "i131_barrido", "i131_dosis_barrido", "i131_mibg", "i131_captacion", "i131_centellograma", "i131_captacion_centellograma"];
@@ -126,7 +126,7 @@ export function TabRegistrosI131({ catalogo, usuario, esAdmin, onToast }) {
         ? `Ficha N° ${acta.pacienteFicha} liberada. Asegurate de que la administrativa reasigne el número en VM RIS; si no está, reasignalo vos.${tieneLote ? " El lote sigue disponible para reasignar." : ""}`
         : acta.mibgLoteId
           ? "MIBG anulado. El lote sigue siendo válido y quedó disponible para reasignar (a este paciente u otro) con el dato de dosis corregido -- volvé a cargarlo en Libro 2."
-          : `${TIPO_LABEL_I131[acta.tipo]?.label || acta.tipo} anulado. Para corregirlo, volvé a cargarlo en Libro 2 (Pacientes) eligiendo I-131.`;
+          : `${tipoLabelInfo(acta)?.label || acta.tipo} anulado. Para corregirlo, volvé a cargarlo en Libro 2 (Pacientes) eligiendo I-131.`;
       onToast(mensaje, "info", tipoAnulacion === "estudio_no_realizado" ? 25000 : acta.mibgLoteId ? 10000 : 8000);
       setMAnular(null);
     } catch (e) {
@@ -177,7 +177,7 @@ export function TabRegistrosI131({ catalogo, usuario, esAdmin, onToast }) {
 
   function filaI131(a) {
     const anulacion = anulaciones.get(a.id);
-    const tipo = TIPO_LABEL_I131[a.tipo];
+    const tipo = tipoLabelInfo(a);
     return (
       <tr key={a.id} className={`border-b border-gray-50 last:border-0 hover:bg-gray-50/30 ${anulacion ? "opacity-50" : ""}`}>
         <td className="px-3 py-2.5 text-xs text-gray-500 whitespace-nowrap">{fmtTs(a.fecha).split(" ")[1] || ""}</td>
@@ -208,7 +208,7 @@ export function TabRegistrosI131({ catalogo, usuario, esAdmin, onToast }) {
 
   function tarjetaI131(a) {
     const anulacion = anulaciones.get(a.id);
-    const tipo = TIPO_LABEL_I131[a.tipo];
+    const tipo = tipoLabelInfo(a);
     return (
       <div key={a.id} className={`p-4 flex flex-col gap-1.5 ${anulacion ? "opacity-50" : ""}`}>
         <div className="flex items-center justify-between gap-2">
@@ -256,7 +256,7 @@ export function TabRegistrosI131({ catalogo, usuario, esAdmin, onToast }) {
     // lectura nueva, aunque la anulación haya ocurrido otro día que el acta.
     const anulacion = anulaciones.get(a.id);
     return [d.toLocaleDateString("es-AR"), fmtHora(a.fecha),
-      a.sedeNombre, TIPO_LABEL_I131[a.tipo]?.label || a.tipo, a.pacienteFicha || "—", a.pacienteNombre, a.pacienteDni, a.medicoResponsable || "—",
+      a.sedeNombre, tipoLabelInfo(a)?.label || a.tipo, a.pacienteFicha || "—", a.pacienteNombre, a.pacienteDni, a.medicoResponsable || "—",
       a.actividadAdministrada ?? a.actividadCalibrada ?? "—", a.unidadActividad || (a.tipo === "i131_mibg" ? "mCi" : "—"), a.lote || a.numeroLote || "—", a.indicacion || "—", a.dosisActaId || "—",
       a.usuarioNombre, a.observacion || "—",
       anulacion ? "Anulada" : "Vigente",
@@ -455,7 +455,7 @@ export function TabRegistrosI131({ catalogo, usuario, esAdmin, onToast }) {
       {mAnular && (
         <ModalAnularActa
           acta={mAnular}
-          resumen={`${TIPO_LABEL_I131[mAnular.tipo]?.label || mAnular.tipo} — ${mAnular.pacienteNombre} (DNI ${mAnular.pacienteDni})`}
+          resumen={`${tipoLabelInfo(mAnular)?.label || mAnular.tipo} — ${mAnular.pacienteNombre} (DNI ${mAnular.pacienteDni})`}
           notaExtra={mAnular.tipo === "i131_mibg" ? "El lote físico sigue siendo válido -- anular esta administración lo deja disponible para reasignar (casi siempre al mismo paciente, con el dato de dosis corregido). Si no se vuelve a cargar, el lote queda igual disponible, sin ningún paso extra." : null}
           onConfirm={confirmarAnulacion}
           onClose={() => setMAnular(null)}

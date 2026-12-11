@@ -1180,3 +1180,27 @@ describe("VialDetalle -- botón atrás: identidad con la bandera (un test por ca
     expect(onVolver).toHaveBeenCalledTimes(1);
   });
 });
+
+// Commit 3 "Barrido corporal / SPECT-CT I-131" (10/12, aprobado por Pablo)
+// -- consumidor nuevo encontrado (fuera del plan original): "→ Administrada
+// a..." (extraccionesVinculadas, prop que TabStockViales.jsx arma incluyendo
+// ablativa/dosis/dosis_barrido) usaba TIPO_LABEL_I131[vinc.tipo] directo,
+// ahora pasa por tipoLabelInfo(vinc). Sin cobertura previa (ningún test
+// existente pasaba un Map no vacío en extraccionesVinculadas).
+describe("VialDetalle -- Commit 3 (10/12): extraccionesVinculadas con Barrido corporal / SPECT-CT I-131", () => {
+  function extraccionVinculable(overrides = {}) {
+    return { id: "ex1", fecha: new Date(), viales: [{ vialId: "v1", mlExtraidos: 1 }], actividadMedida: 1.5, actividadCalculada: 1.5, usuarioNombre: "Técnica Test", ...overrides };
+  }
+
+  test("subtipoBarrido:'spect_ct' -- '→ Administrada a ... · Dosis para SPECT-CT I-131'", async () => {
+    const vinc = { tipo: "i131_dosis_barrido", subtipoBarrido: "spect_ct", pacienteNombre: "Paciente Vinc", pacienteFicha: "77" };
+    render(<VialDetalle {...propsBase({ extracciones: [extraccionVinculable()], extraccionesVinculadas: new Map([["ex1", vinc]]) })} />);
+    expect(await screen.findByText(/Dosis para SPECT-CT I-131/)).toBeTruthy();
+  });
+
+  test("SIN subtipoBarrido (acta vieja) -- '→ Administrada a ... · Dosis para barrido corporal', nunca crashea", async () => {
+    const vinc = { tipo: "i131_dosis_barrido", pacienteNombre: "Paciente Vinc", pacienteFicha: "78" };
+    render(<VialDetalle {...propsBase({ extracciones: [extraccionVinculable()], extraccionesVinculadas: new Map([["ex1", vinc]]) })} />);
+    expect(await screen.findByText(/Dosis para barrido corporal/)).toBeTruthy();
+  });
+});
