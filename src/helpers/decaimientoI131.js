@@ -131,3 +131,26 @@ export function estaDecaidaExtraccion(extraccion, ahora = new Date()) {
   if (!actividadBase) return false;
   return actividadTeorica(actividadBase, diasTranscurridos(extraccion.fecha, ahora)) < UMBRAL_DECAIDO_I131_MCI;
 }
+
+// Cambio de diseño (12/12, aprobado por Pablo) -- generaliza calcularCapsulaOficial
+// (capsulaI131.js) al caso "extracción vinculada" (los 6 tipos de acta con
+// requiereExtraccionEfectivo, no sólo cápsula): actividad decaída desde la
+// extracción hasta la hora real de administración (tipeada en VialDetalle.jsx
+// al extraer, nunca en el acta del paciente -- ver TabPacientes.jsx). A
+// diferencia de calcularCapsulaOficial (diferenciaDias, granularidad de DÍA
+// completo -- la cápsula se etiqueta un día y se administra otro) acá la
+// diferencia es casi siempre de horas, no de días -- por eso diasTranscurridos
+// (fraccionario), nunca diferenciaDias. bloqueado=true (actividadOficial=null)
+// si horaAdministracion quedara antes que fechaExtraccion -- no debería pasar
+// (VialDetalle.jsx ya lo valida al guardar la extracción), pero el cálculo
+// falla cerrado en vez de devolver un decaimiento "negativo" sin sentido.
+// Redondeo a 2 decimales -- mismo criterio que redondearActividadOficial
+// (capsulaI131.js); no se importa esa función para evitar un import circular
+// (capsulaI131.js ya importa de este archivo), se duplica el one-liner.
+export function actividadOficialExtraccion({ actividadExtraccion, fechaExtraccion, horaAdministracion }) {
+  const ms = aFecha(horaAdministracion).getTime() - aFecha(fechaExtraccion).getTime();
+  if (ms < 0) return { actividadOficial: null, diasDiferencia: null, bloqueado: true };
+  const dias = ms / (1000 * 60 * 60 * 24);
+  const actividadOficial = Math.round(actividadTeorica(actividadExtraccion, dias) * 100) / 100;
+  return { actividadOficial, diasDiferencia: dias, bloqueado: false };
+}

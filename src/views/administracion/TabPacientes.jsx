@@ -35,8 +35,8 @@ import { listenMibgLotes, administrarMibgTransaction, administrarLutecioTransact
 import { useLotesDisponibles } from "../../hooks/useLotesDisponibles.js";
 import { useActasDesdeFecha } from "../../hooks/useActasDesdeFecha.js";
 import { useAhoraAlVolverVisible } from "../../hooks/useAhoraAlVolverVisible.js";
-import { aFecha, estaDecaidaExtraccion, fechaMenosMargenDias, diasTranscurridos, actividadTeorica } from "../../helpers/decaimientoI131.js";
-import { pareceErrorDeUnidad, fmtOficialDosUnidades } from "../../helpers/unidadesI131.js";
+import { aFecha, estaDecaidaExtraccion, fechaMenosMargenDias, diasTranscurridos, actividadOficialExtraccion } from "../../helpers/decaimientoI131.js";
+import { pareceErrorDeUnidad, fmtOficialDosUnidades, microCiAMCi, mCiAMicroCi } from "../../helpers/unidadesI131.js";
 import { vialMadreHijoHabilitada } from "../../helpers/flags.js";
 import { estadoCapsula, calcularCapsulaOficial, fechaCapsulaEsFutura, siguienteIntentoCapsula } from "../../helpers/capsulaI131.js";
 
@@ -329,16 +329,6 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
   // tipeado). Sólo lo resetea limpiarForm -- ocultar/mostrar el campo por
   // sí solo no lo toca.
   const [fechaRealAtencionTocada, setFechaRealAtencionTocada] = useState(false);
-  // horaAdministracion (Commit 2b, Paso 2, 12/12, aprobado por Pablo --
-  // decisión 4) -- distinto de fechaRealAtencion: ESE es "cuándo se
-  // atendió/cargó" (genérico, opcional, oculto por defecto); éste es
-  // específicamente "cuándo se le administró la dosis al paciente",
-  // obligatorio SOLO para Captación/Centellograma/Captación y
-  // Centellograma con la bandera prendida -- la administración es
-  // inmediata tras la extracción, pero la carga en la app puede ser
-  // posterior, y sin este dato el aviso de actividad (decisión 5) no
-  // puede corregir por decaimiento real. Coexisten, nunca se unifican.
-  const [horaAdministracion, setHoraAdministracion] = useState("");
   // Último "sugerida - 1" ya resuelto por precargarSugerenciaFicha (one-shot,
   // ver obtenerUltimaFicha) -- alimenta SÓLO el placeholder de abajo, para
   // el instante en que fichaNro está vacío. Ya no es un listener en tiempo
@@ -959,7 +949,6 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
     setExtraccionVinculada(""); setSinExtraccionVial(false); setCapsulaElegida("");
     setVerTodoElStock(false); setConfirmoSinMarcacion(false); setSinRadiofarmaco(false);
     setAtrasoDetectado(false); setModoManual(false); setFechaRealAtencion(""); setFechaRealAtencionTocada(false);
-    setHoraAdministracion("");
   }
 
   const esLutecio = isotopoId === "lu177";
@@ -1224,11 +1213,51 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
     if (extraccionVinculada) return "la extracción ya elegida en el picker";
     return null;
   }
+  // unidadActividadDelTipo -- mismo criterio EXACTO que guardar() usa para
+  // unidadActividad al guardar: categoria "dosis" (ablativa/dosis) siempre
+  // mCi; dentro de "diagnostico", sólo dosis_barrido (unidadMci) es mCi,
+  // el resto (captación/centellograma/capt_centellograma) es µCi. Se
+  // repite acá (en vez de leer unidadActividad de datosDosis, que todavía
+  // no existe en este punto del render) porque autocompletarDesdeExtraccion
+  // necesita saberlo ANTES de guardar, para mostrar/precargar en la unidad
+  // correcta.
+  const unidadActividadDelTipo = tipoI131Actual.categoria === "dosis" || !!tipoI131Actual.unidadMci;
+  // autocompletarDesdeExtraccion (cambio de diseño 12/12, aprobado por
+  // Pablo, generaliza D13/calcularCapsulaOficial a los 6 tipos con
+  // requiereExtraccionEfectivo) -- se llama SOLO al vincular (acá y en el
+  // onChange del picker manual más abajo), SOLO sugiere si el campo está
+  // vacío, nunca pisa lo ya tipeado (mismo criterio D13 exacto). `e` es la
+  // extracción recién vinculada -- su horaAdministracion (Decisión del
+  // cambio de diseño: se tipea en VialDetalle.jsx al extraer, nunca acá)
+  // puede faltar en una extracción vieja (anterior a este cambio) -- en
+  // ese caso simplemente no hay nada que autocompletar, falla abierto.
+  function autocompletarDesdeExtraccion(e) {
+    if (e.horaAdministracion && !actividadAdministrada) {
+      const oficial = actividadOficialExtraccion({
+        actividadExtraccion: e.actividadMedida ?? e.actividadCalculada ?? 0,
+        fechaExtraccion: e.fecha, horaAdministracion: aFecha(e.horaAdministracion),
+      });
+      if (oficial.actividadOficial != null) {
+        setActividadAdministrada(String(unidadActividadDelTipo ? oficial.actividadOficial : Math.round(mCiAMicroCi(oficial.actividadOficial) * 100) / 100));
+      }
+    }
+    // Lote combinado (confirmado por Pablo, 12/12): sólo categoría "dosis"
+    // (ablativa/dosis) -- captación/centellograma/dosis_barrido no tienen
+    // campo "Lote / cápsula". Grep confirmado antes de implementar: acta.lote
+    // es SIEMPRE texto libre/informativo en todo el código (CSV, impresos,
+    // historial) -- ningún match exacto depende de él, así que "LOTE1 +
+    // LOTE2" es seguro para extracciones combinadas.
+    if (tipoI131Actual.categoria === "dosis" && !lote.trim()) {
+      const lotesViales = (e.viales || []).map((v) => vialesI131PorId.get(v.vialId)?.lote).filter(Boolean);
+      if (lotesViales.length) setLote(lotesViales.join(" + "));
+    }
+  }
   function vincularPropuestaFicha(e) {
     setExtraccionVinculada(e.id);
     setSinExtraccionVial(false);
     setCapsulaElegida("");
     setFichaDeVinculoPorFicha(fichaParaMatchExtraccion);
+    autocompletarDesdeExtraccion(e);
   }
   // Punto 3 de la revisión de Pablo -- si cambió la ficha DESPUÉS de
   // confirmar un vínculo por ficha (y la técnica no tocó el picker a mano
@@ -1279,40 +1308,38 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
   const extraccionVinculadaSeleccionada = extraccionVinculada ? extraccionesI131PorId.get(extraccionVinculada) : null;
   const extraccionVinculadaEsDeHijo = extraccionVinculadaSeleccionada ? extraccionTieneOrigenDeHijo(extraccionVinculadaSeleccionada) : false;
 
-  // horaAdministracion -- validación (decisión 4: no antes de la propia
-  // extracción, no futura) y aviso de actividad (decisión 5, umbral
-  // 15%, confirmado por Pablo) -- SOLO aplican con esDiagnosticoRestringidoHijo,
-  // sin useMemo a propósito, mismo criterio que extraccionVinculadaEsDeHijo
-  // arriba (cálculo chico, más simple que mantener deps a mano).
-  const horaAdministracionFecha = horaAdministracion ? new Date(horaAdministracion) : null;
-  const horaAdministracionAnteriorAExtraccion = !!(
-    esDiagnosticoRestringidoHijo && horaAdministracionFecha && extraccionVinculadaSeleccionada &&
-    horaAdministracionFecha < aFecha(extraccionVinculadaSeleccionada.fecha)
-  );
-  const horaAdministracionFutura = !!(esDiagnosticoRestringidoHijo && horaAdministracionFecha && horaAdministracionFecha > new Date());
-  const UMBRAL_AVISO_ACTIVIDAD_DX_PORC = 15;
-  // Actividad de la extracción decaída hasta horaAdministracion (nunca
-  // la cruda) -- diasTranscurridos/actividadTeorica de decaimientoI131.js,
-  // misma fórmula que ya usa toda la curva de decaimiento, sin
-  // matemática nueva. null si falta cualquier dato o la hora es inválida
-  // (nunca avisa con datos a medio cargar).
-  const actividadExtraccionDecaidaAHora = (
-    esDiagnosticoRestringidoHijo && extraccionVinculadaSeleccionada && horaAdministracionFecha &&
-    !horaAdministracionAnteriorAExtraccion && !horaAdministracionFutura
-  )
-    ? actividadTeorica(
-        extraccionVinculadaSeleccionada.actividadMedida ?? extraccionVinculadaSeleccionada.actividadCalculada ?? 0,
-        diasTranscurridos(extraccionVinculadaSeleccionada.fecha, horaAdministracionFecha)
-      )
+  // Cambio de diseño (12/12, aprobado por Pablo) -- generaliza lo que el
+  // Paso 2 tenía SOLO para los 3 diagnósticos restringidos a hijo, a los 6
+  // tipos con requiereExtraccionEfectivo. horaAdministracion ya NO se tipea
+  // acá (se sacó el campo del acta) -- se LEE de la extracción vinculada
+  // (VialDetalle.jsx la pide al extraer). Puede faltar en una extracción
+  // vieja (anterior a este cambio, incluida la ya probada en staging) --
+  // en ese caso oficialExtraccion queda null y el aviso/autocompletado
+  // simplemente no aplican, sin bloquear nada (falla abierto, mismo
+  // criterio que extraccionTieneOrigenDeHijo/estaDecaidaExtraccion).
+  // Sin useMemo a propósito -- mismo criterio que extraccionVinculadaEsDeHijo.
+  const horaAdministracionExtraccion = extraccionVinculadaSeleccionada?.horaAdministracion
+    ? aFecha(extraccionVinculadaSeleccionada.horaAdministracion)
     : null;
-  // actividadAdministrada de estos 3 tipos se tipea en µCi (unidadActividad
-  // "uCi", ver guardar()) -- conversión a mCi antes de comparar contra la
-  // extracción (siempre en mCi).
-  const actividadAdministradaEnMCi = actividadAdministrada ? (parseFloat(actividadAdministrada) || 0) / 1000 : null;
-  const difActividadDxPorcentaje = (actividadExtraccionDecaidaAHora != null && actividadExtraccionDecaidaAHora > 0 && actividadAdministradaEnMCi != null)
-    ? Math.abs(actividadAdministradaEnMCi - actividadExtraccionDecaidaAHora) / actividadExtraccionDecaidaAHora * 100
+  const oficialExtraccion = (extraccionVinculadaSeleccionada && horaAdministracionExtraccion)
+    ? actividadOficialExtraccion({
+        actividadExtraccion: extraccionVinculadaSeleccionada.actividadMedida ?? extraccionVinculadaSeleccionada.actividadCalculada ?? 0,
+        fechaExtraccion: extraccionVinculadaSeleccionada.fecha, horaAdministracion: horaAdministracionExtraccion,
+      })
     : null;
-  const avisoDifActividadDx = difActividadDxPorcentaje != null && difActividadDxPorcentaje > UMBRAL_AVISO_ACTIVIDAD_DX_PORC;
+  const UMBRAL_AVISO_ACTIVIDAD_EXTRACCION_PORC = 15;
+  // actividadAdministrada se tipea en la unidad del tipo (mCi para
+  // ablativa/dosis/dosis_barrido, µCi para captación/centellograma/capt_
+  // centellograma, ver unidadActividadDelTipo más arriba) -- conversión a
+  // mCi (microCiAMCi, unidadesI131.js, ya redondea artefactos de punto
+  // flotante) antes de comparar contra oficialExtraccion (siempre en mCi).
+  const actividadAdministradaEnMCi = actividadAdministrada
+    ? (unidadActividadDelTipo ? (parseFloat(actividadAdministrada) || 0) : microCiAMCi(parseFloat(actividadAdministrada) || 0))
+    : null;
+  const difActividadExtraccionPorcentaje = (oficialExtraccion?.actividadOficial != null && oficialExtraccion.actividadOficial > 0 && actividadAdministradaEnMCi != null)
+    ? Math.abs(actividadAdministradaEnMCi - oficialExtraccion.actividadOficial) / oficialExtraccion.actividadOficial * 100
+    : null;
+  const avisoDifActividadExtraccion = difActividadExtraccionPorcentaje != null && difActividadExtraccionPorcentaje > UMBRAL_AVISO_ACTIVIDAD_EXTRACCION_PORC;
 
   // Al tildar "cápsula sellada": respalda la extracción vinculada antes de
   // borrarla. Al destildar: la restaura SOLO si sigue disponible (nadie la
@@ -1421,10 +1448,6 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
       } else if (tipoI131Actual.requiereExtraccion && vinculosElegidos !== 1) {
         return;
       }
-      // Decisión 4: horaAdministracion obligatoria y validada (no antes
-      // de la extracción, no futura) -- mismo freno que el disabled de
-      // Guardar más abajo.
-      if (esDiagnosticoRestringidoHijo && (!horaAdministracion || horaAdministracionAnteriorAExtraccion || horaAdministracionFutura)) return;
       // Cápsula elegida: D11/fecha futura ya bloqueados en pantalla, pero
       // se revalidan acá también antes de llamar al servicio (nunca
       // confiar sólo en el cliente, mismo criterio que D9/D2/D11 ya
@@ -1437,10 +1460,23 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
         : (tipoI131Actual.requiereExtraccion && !capsulaSeleccionada
             ? (sinExtraccionVial ? { sinExtraccionVial: true } : { extraccionId: extraccionVinculada })
             : {});
+      // Copia propia en el acta (cambio de diseño 12/12, aprobado por
+      // Pablo, punto 4) -- horaAdministracion y actividadCalculadaExtraccion
+      // (la decaída, ANTES de que la técnica confirme/edite actividadAdministrada)
+      // quedan congeladas en el acta al crearse, mismo criterio que
+      // crearDosisConUsoCapsula ya usa (actividadCalculada vs. actividadMedida
+      // en el doc de uso) -- el acta queda auditable sin depender de que la
+      // extracción no cambie después. Sólo cuando el vínculo es una
+      // EXTRACCIÓN real (nunca con cápsula/sinExtraccionVial) y la
+      // extracción tiene horaAdministracion propia (puede faltar en una
+      // vieja, anterior a este cambio -- ahí no hay nada que copiar).
+      const copiaExtraccion = (extraccionVinculada && horaAdministracionExtraccion)
+        ? { horaAdministracion: horaAdministracionExtraccion, ...(oficialExtraccion?.actividadOficial != null ? { actividadCalculadaExtraccion: oficialExtraccion.actividadOficial } : {}) }
+        : {};
       if (tipoI131Actual.categoria === "dosis") {
         if (!actividadAdministrada || (!capsulaSeleccionada && !lote.trim())) return;
         const datosDosis = {
-          ...base, ...vinculoExtraccion, actividadAdministrada: parseFloat(actividadAdministrada) || 0, unidadActividad: "mCi",
+          ...base, ...vinculoExtraccion, ...copiaExtraccion, actividadAdministrada: parseFloat(actividadAdministrada) || 0, unidadActividad: "mCi",
           lote: capsulaSeleccionada ? capsulaSeleccionada.lote : lote.trim(), indicacion: indicacion.trim(),
         };
         const promesa = capsulaSeleccionada
@@ -1457,7 +1493,7 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
       } else if (tipoI131Actual.categoria === "diagnostico") {
         if (!actividadAdministrada) return;
         const datosDosis = {
-          ...base, ...vinculoExtraccion, actividadAdministrada: parseFloat(actividadAdministrada) || 0,
+          ...base, ...vinculoExtraccion, ...copiaExtraccion, actividadAdministrada: parseFloat(actividadAdministrada) || 0,
           // unidadMci (sólo Dosis de barrido corporal): mCi, no µCi -- ver
           // nota en TIPOS_I131.
           unidadActividad: tipoI131Actual.unidadMci ? "mCi" : "uCi",
@@ -1472,9 +1508,6 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
           // este archivo). Obligatorio para este tipo (ver el return de
           // arriba y el disabled de Guardar) -- nunca llega acá vacío.
           ...(tipoI131Actual.id === "dosis_barrido" ? { subtipoBarrido } : {}),
-          // horaAdministracion (Decisión 4) -- SOLO estos 3 diagnósticos
-          // restringidos a hijo, siempre presente acá (ya validada arriba).
-          ...(esDiagnosticoRestringidoHijo ? { horaAdministracion: new Date(horaAdministracion) } : {}),
         };
         const promesa = esDiagnosticoRestringidoHijo
           ? crearActaI131DiagnosticoConExtraccion({ tipo: `i131_${tipoI131Actual.id}`, datosDosis, extraccionId: extraccionVinculada })
@@ -2556,7 +2589,14 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
                         // decidió algo a propósito, ya no corresponde seguir
                         // comparando contra una ficha de una propuesta vieja.
                         setFichaDeVinculoPorFicha(null);
-                        if (id) { setSinExtraccionVial(false); setCapsulaElegida(""); }
+                        if (id) {
+                          setSinExtraccionVial(false); setCapsulaElegida("");
+                          // Autocompletado (cambio de diseño 12/12) -- mismo
+                          // criterio D13 que ya usa "Cápsula de stock" más
+                          // abajo, generalizado a la elección manual.
+                          const elegida = extraccionesI131PorId.get(id);
+                          if (elegida) autocompletarDesdeExtraccion(elegida);
+                        }
                         // D13 del picker VIEJO (3b-2b) -- ELIMINADO (Etapa B4):
                         // extraccionesDisponibles ya no incluye ningún
                         // usoCapsulaDe (ver el filtro de arriba), así que esta
@@ -2655,34 +2695,33 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
                 )}
                 {/* Decisión 10/2 (Commit 2b, Paso 2): sin coincidencia por
                     ficha, Guardar queda bloqueado -- mensaje exacto
-                    acordado. Con coincidencia confirmada (extraccionVinculada
-                    ya seteada por vincularPropuestaFicha), se pide la hora
-                    real de administración (Decisión 4) y se muestra el
-                    aviso de actividad (Decisión 5, 15%) si corresponde. */}
+                    acordado. */}
                 {esDiagnosticoRestringidoHijo && !extraccionVinculada && coincidenciasPorFicha.length === 0 && (
                   <p className="text-sm text-red-600 font-semibold bg-red-50 border border-red-200 rounded-lg px-3 py-2">Primero se debe registrar la extracción del vial hijo con ese N° de ficha.</p>
                 )}
-                {esDiagnosticoRestringidoHijo && extraccionVinculada && (
-                  <>
-                    <Input
-                      label="Hora real de administración" type="datetime-local"
-                      value={horaAdministracion} onChange={(e) => setHoraAdministracion(e.target.value)}
-                    />
-                    {!horaAdministracion && (
-                      <p className="text-xs text-red-600 -mt-1">Obligatoria para este tipo de registro.</p>
+                {/* Cambio de diseño (12/12, aprobado por Pablo) -- hora real
+                    de administración, de SÓLO LECTURA (se tipea en
+                    VialDetalle.jsx al extraer, nunca acá), y el aviso de
+                    diferencia de actividad (umbral 15%, extendido a los 6
+                    tipos con requiereExtraccionEfectivo -- antes sólo
+                    aplicaba a los 3 diagnósticos). Ambos SOLO cuando el
+                    vínculo activo es una extracción real (nunca con cápsula
+                    ni "cápsula sellada"/sinExtraccionVial, que tienen su
+                    propio aviso análogo más arriba). Si la extracción es
+                    vieja (anterior a este cambio) y no tiene horaAdministracion,
+                    no se muestra nada -- falla abierto, no bloquea Guardar. */}
+                {extraccionVinculadaSeleccionada && horaAdministracionExtraccion && (
+                  <div className="text-xs text-gray-600 bg-gray-50 border border-gray-200 rounded-lg px-3 py-2">
+                    Hora real de administración (de la extracción): <span className="font-semibold text-gray-700">{fmtTs(horaAdministracionExtraccion)}</span>
+                  </div>
+                )}
+                {avisoDifActividadExtraccion && (
+                  <div className="text-sm text-amber-700 font-semibold bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                    La actividad administrada difiere de la actividad de la extracción (decaída a la hora de administración) en más de un {UMBRAL_AVISO_ACTIVIDAD_EXTRACCION_PORC}% ({fmtOficialDosUnidades(actividadAdministradaEnMCi)} administrado vs. {fmtOficialDosUnidades(oficialExtraccion.actividadOficial)} esperado). Se guarda igual, sin ocultar la diferencia.
+                    {pareceErrorDeUnidad(actividadAdministradaEnMCi, oficialExtraccion.actividadOficial) && (
+                      <div className="mt-1">Parece un error de unidad: revisá si el valor está en µCi o mCi.</div>
                     )}
-                    {horaAdministracionAnteriorAExtraccion && (
-                      <p className="text-sm text-red-600 -mt-1">No puede ser anterior a la extracción vinculada ({fmtTs(extraccionVinculadaSeleccionada.fecha)}).</p>
-                    )}
-                    {horaAdministracionFutura && (
-                      <p className="text-sm text-red-600 -mt-1">No puede ser futura.</p>
-                    )}
-                    {avisoDifActividadDx && (
-                      <div className="text-sm text-amber-700 font-semibold bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
-                        La actividad administrada difiere de la actividad de la extracción (decaída a la hora de administración) en más de un {UMBRAL_AVISO_ACTIVIDAD_DX_PORC}% ({fmtOficialDosUnidades(actividadAdministradaEnMCi)} administrado vs. {fmtOficialDosUnidades(actividadExtraccionDecaidaAHora)} esperado). Se guarda igual, sin ocultar la diferencia.
-                      </div>
-                    )}
-                  </>
+                  </div>
                 )}
               </div>
             )}
@@ -2873,7 +2912,7 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
                    // centellograma con la bandera -- nunca el XOR de 3 de
                    // ablativa/dosis/dosis_barrido, que sigue igual.
                    (esDiagnosticoRestringidoHijo
-                     ? (!extraccionVinculada || !horaAdministracion || horaAdministracionAnteriorAExtraccion || horaAdministracionFutura)
+                     ? !extraccionVinculada
                      // XOR de 3 (Etapa B3): exactamente una de las 3 opciones.
                      : (tipoI131Actual.requiereExtraccion && [!!extraccionVinculada, !!sinExtraccionVial, !!capsulaElegida].filter(Boolean).length !== 1)) ||
                    // Cápsula elegida -- D11/fecha futura bloquean, y los 5

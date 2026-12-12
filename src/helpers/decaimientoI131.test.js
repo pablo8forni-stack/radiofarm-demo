@@ -7,6 +7,7 @@ import { describe, test, expect } from "vitest";
 import {
   UMBRAL_DECAIDO_I131_MCI, MARGEN_VENTANA_DIAS_I131,
   decaidoPorTeorica, estadoDecaimientoVial, estaDecaidaExtraccion, fechaMenosMargenDias,
+  actividadOficialExtraccion,
 } from "./decaimientoI131.js";
 
 const DIA_MS = 24 * 60 * 60 * 1000;
@@ -98,5 +99,38 @@ describe("fechaMenosMargenDias -- ajuste C, margen de 1 día", () => {
 describe("UMBRAL_DECAIDO_I131_MCI -- un solo valor, igual para las 2 categorías", () => {
   test("es exactamente 0.5", () => {
     expect(UMBRAL_DECAIDO_I131_MCI).toBe(0.5);
+  });
+});
+
+// actividadOficialExtraccion (cambio de diseño 12/12, aprobado por Pablo) --
+// generaliza calcularCapsulaOficial (capsulaI131.js) al caso "extracción
+// vinculada". A diferencia de esa (diferenciaDias, día entero) acá la
+// diferencia es fraccionaria (diasTranscurridos) -- la administración suele
+// ser horas después de la extracción, no días.
+describe("actividadOficialExtraccion -- decaimiento de la extracción hasta la hora real de administración", () => {
+  test("0 horas de diferencia -- actividadOficial prácticamente igual a la de la extracción (Math.exp(0)==1 exacto)", () => {
+    const r = actividadOficialExtraccion({ actividadExtraccion: 10, fechaExtraccion: AHORA, horaAdministracion: AHORA });
+    expect(r.actividadOficial).toBe(10);
+    expect(r.diasDiferencia).toBe(0);
+    expect(r.bloqueado).toBe(false);
+  });
+  test("1 día después -- mismo factor de decaimiento que actividadTeorica(10, 1), redondeado a 2 decimales", () => {
+    const horaAdministracion = new Date(AHORA.getTime() + DIA_MS);
+    const r = actividadOficialExtraccion({ actividadExtraccion: 10, fechaExtraccion: AHORA, horaAdministracion });
+    expect(r.actividadOficial).toBe(9.17); // 10 * e^(-ln2/8.02 * 1) ≈ 9.172 -> 9.17
+    expect(r.diasDiferencia).toBeCloseTo(1, 9);
+    expect(r.bloqueado).toBe(false);
+  });
+  test("horaAdministracion ANTERIOR a fechaExtraccion -- bloqueado, actividadOficial null (nunca decaimiento negativo)", () => {
+    const horaAdministracion = new Date(AHORA.getTime() - 60 * 60 * 1000); // 1 hora antes
+    const r = actividadOficialExtraccion({ actividadExtraccion: 10, fechaExtraccion: AHORA, horaAdministracion });
+    expect(r.bloqueado).toBe(true);
+    expect(r.actividadOficial).toBe(null);
+  });
+  test("acepta Timestamp de Firestore (con .toDate()) igual que un Date crudo -- mismo criterio que aFecha en todo el módulo", () => {
+    const comoTimestamp = { toDate: () => AHORA };
+    const r = actividadOficialExtraccion({ actividadExtraccion: 10, fechaExtraccion: comoTimestamp, horaAdministracion: AHORA });
+    expect(r.actividadOficial).toBe(10);
+    expect(r.bloqueado).toBe(false);
   });
 });

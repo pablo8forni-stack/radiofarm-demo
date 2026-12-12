@@ -3908,3 +3908,170 @@ describe("TabPacientes -- Commit 3 (10/12): selector Barrido corporal / SPECT-CT
     });
   });
 });
+
+// Cambio de diseño (12/12, aprobado por Pablo) -- "Hora real de
+// administración" ya no se tipea acá (se sacó de los 3 diagnósticos del
+// Paso 2, se mudó a VialDetalle.jsx), y el vínculo a una extracción ahora
+// autocompleta Actividad administrada/Lote (D13, mismo criterio que
+// "Cápsula de stock") y muestra la hora + el aviso >15% para los 6 tipos
+// con requiereExtraccionEfectivo (antes el aviso sólo existía para los 3
+// diagnósticos restringidos a hijo). Tests nuevos únicamente -- no se
+// reescribe nada de los describe existentes.
+describe("TabPacientes -- autocompletado desde la extracción vinculada (cambio de diseño, 12/12)", () => {
+  function extraccionFicha(overrides = {}) {
+    return { id: "ex1", tipo: "i131_extraccion", fecha: new Date(), actividadMedida: 50, actividadCalculada: 50, viales: [], pacienteFicha: "4521", ...overrides };
+  }
+  async function abrirPickerYTiparFicha(user, ficha, tipo = "ablativa") {
+    render(<TabPacientes catalogo={catalogo} usuario={usuarioConAccesoI131} esAdmin={false} onToast={vi.fn()} nav={null} />);
+    await user.click(await screen.findByText("+ Manual"));
+    await user.click(screen.getByText("¿Es un caso distinto a Tc-99m?"));
+    await user.selectOptions(labelInput("Isótopo"), "i131");
+    await user.selectOptions(labelInput("Tipo de registro"), tipo);
+    const fichaInput = labelInput("N° de Ficha");
+    await user.type(fichaInput, ficha);
+    fichaInput.blur();
+  }
+  afterEach(() => { actasI131PorTipo = {}; actasI131Callbacks = {}; anulacionesParaTest = []; });
+
+  test("ablativa -- al vincular por ficha, autocompleta Actividad administrada (mCi) y Lote con los datos de la extracción", async () => {
+    actasI131PorTipo.i131_vial = [{ id: "madre1", sedeId: "central", lote: "LOTE-X", forma: "solucion", fechaCalibracion: new Date() }];
+    actasI131PorTipo.i131_extraccion = [extraccionFicha({
+      id: "ex1", pacienteFicha: "4521", actividadMedida: 10, actividadCalculada: 10,
+      fecha: new Date(), horaAdministracion: new Date(), viales: [{ vialId: "madre1" }],
+    })];
+    const user = userEvent.setup();
+    await abrirPickerYTiparFicha(user, "4521", "ablativa");
+    await screen.findByText(/Encontré una extracción con la ficha 4521/);
+    await user.click(screen.getByRole("button", { name: "Vincular" }));
+    expect(labelInput("Actividad administrada (mCi)").value).toBe("10");
+    expect(labelInput("Lote / cápsula").value).toBe("LOTE-X");
+  });
+
+  test("ablativa -- D13: con Actividad administrada y Lote YA tipeados, vincular no los pisa", async () => {
+    actasI131PorTipo.i131_vial = [{ id: "madre1", sedeId: "central", lote: "LOTE-X", forma: "solucion", fechaCalibracion: new Date() }];
+    actasI131PorTipo.i131_extraccion = [extraccionFicha({
+      id: "ex1", pacienteFicha: "4521", actividadMedida: 10, actividadCalculada: 10,
+      fecha: new Date(), horaAdministracion: new Date(), viales: [{ vialId: "madre1" }],
+    })];
+    const user = userEvent.setup();
+    await abrirPickerYTiparFicha(user, "4521", "ablativa");
+    await user.type(labelInput("Actividad administrada (mCi)"), "99");
+    await user.type(labelInput("Lote / cápsula"), "LOTE-MANUAL");
+    await screen.findByText(/Encontré una extracción con la ficha 4521/);
+    await user.click(screen.getByRole("button", { name: "Vincular" }));
+    expect(labelInput("Actividad administrada (mCi)").value).toBe("99");
+    expect(labelInput("Lote / cápsula").value).toBe("LOTE-MANUAL");
+  });
+
+  test("dosis (hipertiroidismo) -- extracción con 2 viales: Lote se autocompleta combinado ('LOTE1 + LOTE2')", async () => {
+    actasI131PorTipo.i131_vial = [
+      { id: "v1", sedeId: "central", lote: "LOTE1", forma: "solucion", fechaCalibracion: new Date() },
+      { id: "v2", sedeId: "central", lote: "LOTE2", forma: "solucion", fechaCalibracion: new Date() },
+    ];
+    actasI131PorTipo.i131_extraccion = [extraccionFicha({
+      id: "ex1", pacienteFicha: "4521", actividadMedida: 10, actividadCalculada: 10,
+      fecha: new Date(), horaAdministracion: new Date(), viales: [{ vialId: "v1" }, { vialId: "v2" }],
+    })];
+    const user = userEvent.setup();
+    await abrirPickerYTiparFicha(user, "4521", "dosis");
+    await screen.findByText(/Encontré una extracción con la ficha 4521/);
+    await user.click(screen.getByRole("button", { name: "Vincular" }));
+    expect(labelInput("Lote / cápsula").value).toBe("LOTE1 + LOTE2");
+  });
+
+  test("captación (diagnóstico restringido a hijo, bandera prendida) -- autocompleta Actividad administrada (µCi), sin campo Lote", async () => {
+    FLAG_MADRE_HIJO = true;
+    actasI131PorTipo.i131_vial = [{ id: "hijo1", sedeId: "central", lote: "LOTE-HIJO", forma: "solucion", madreId: "madre1", fechaCalibracion: new Date() }];
+    actasI131PorTipo.i131_extraccion = [extraccionFicha({
+      id: "ex1", pacienteFicha: "4521", actividadMedida: 0.09, actividadCalculada: 0.09,
+      fecha: new Date(), horaAdministracion: new Date(), viales: [{ vialId: "hijo1" }],
+    })];
+    const user = userEvent.setup();
+    await abrirPickerYTiparFicha(user, "4521", "captacion");
+    await screen.findByText(/Encontré una extracción con la ficha 4521/);
+    await user.click(screen.getByRole("button", { name: "Vincular" }));
+    expect(labelInput("Actividad administrada (µCi)").value).toBe("90");
+    expect(screen.queryByText("Lote / cápsula")).toBeNull();
+  });
+
+  test("ablativa, picker manual 'Extracción relacionada' -- el mismo autocompletado también aplica ahí (no sólo al vincular por ficha)", async () => {
+    actasI131PorTipo.i131_vial = [{ id: "madre1", sedeId: "central", lote: "LOTE-MANUAL-PICKER", forma: "solucion", fechaCalibracion: new Date() }];
+    actasI131PorTipo.i131_extraccion = [extraccionFicha({
+      id: "ex1", pacienteFicha: "9999", actividadMedida: 20, actividadCalculada: 20,
+      fecha: new Date(), horaAdministracion: new Date(), viales: [{ vialId: "madre1" }],
+    })];
+    const user = userEvent.setup();
+    render(<TabPacientes catalogo={catalogo} usuario={usuarioConAccesoI131} esAdmin={false} onToast={vi.fn()} nav={null} />);
+    await user.click(await screen.findByText("+ Manual"));
+    await user.click(screen.getByText("¿Es un caso distinto a Tc-99m?"));
+    await user.selectOptions(labelInput("Isótopo"), "i131");
+    await user.selectOptions(labelInput("Tipo de registro"), "ablativa");
+    await user.selectOptions(labelInput("Extracción relacionada"), "ex1");
+    expect(labelInput("Actividad administrada (mCi)").value).toBe("20");
+    expect(labelInput("Lote / cápsula").value).toBe("LOTE-MANUAL-PICKER");
+  });
+
+  test("ablativa -- muestra 'Hora real de administración (de la extracción)' de sólo lectura tras vincular (antes era editable y sólo existía para los 3 diagnósticos)", async () => {
+    const hora = new Date("2026-12-01T10:30:00");
+    actasI131PorTipo.i131_extraccion = [extraccionFicha({
+      id: "ex1", pacienteFicha: "4521", actividadMedida: 10, actividadCalculada: 10,
+      fecha: hora, horaAdministracion: hora,
+    })];
+    const user = userEvent.setup();
+    await abrirPickerYTiparFicha(user, "4521", "ablativa");
+    await screen.findByText(/Encontré una extracción con la ficha 4521/);
+    await user.click(screen.getByRole("button", { name: "Vincular" }));
+    expect(screen.getByText(/Hora real de administración \(de la extracción\)/)).toBeTruthy();
+  });
+
+  test("ablativa -- aviso >15% aparece si la actividad administrada difiere de la de la extracción decaída (antes nunca existía para dosis)", async () => {
+    actasI131PorTipo.i131_extraccion = [extraccionFicha({
+      id: "ex1", pacienteFicha: "4521", actividadMedida: 10, actividadCalculada: 10,
+      fecha: new Date(), horaAdministracion: new Date(),
+    })];
+    const user = userEvent.setup();
+    await abrirPickerYTiparFicha(user, "4521", "ablativa");
+    await user.type(labelInput("Actividad administrada (mCi)"), "50");
+    await screen.findByText(/Encontré una extracción con la ficha 4521/);
+    await user.click(screen.getByRole("button", { name: "Vincular" }));
+    expect(screen.getByText(/difiere de la actividad de la extracción/)).toBeTruthy();
+  });
+
+  test("ablativa -- sin aviso cuando la actividad administrada coincide con la oficial decaída", async () => {
+    actasI131PorTipo.i131_extraccion = [extraccionFicha({
+      id: "ex1", pacienteFicha: "4521", actividadMedida: 10, actividadCalculada: 10,
+      fecha: new Date(), horaAdministracion: new Date(),
+    })];
+    const user = userEvent.setup();
+    await abrirPickerYTiparFicha(user, "4521", "ablativa");
+    await screen.findByText(/Encontré una extracción con la ficha 4521/);
+    await user.click(screen.getByRole("button", { name: "Vincular" }));
+    expect(screen.queryByText(/difiere de la actividad de la extracción/)).toBeNull();
+  });
+
+  test("extracción vieja SIN horaAdministracion (anterior a este cambio) -- no muestra el dato ni el aviso, y el disabled de Guardar es IDÉNTICO al de una extracción CON horaAdministracion (la hora ya no influye en absoluto)", async () => {
+    async function prepararYLeerDisabled(overridesExtraccion) {
+      actasI131PorTipo.i131_extraccion = [extraccionFicha({ id: "ex1", pacienteFicha: "4521", actividadMedida: 10, actividadCalculada: 10, ...overridesExtraccion })];
+      const user = userEvent.setup();
+      await abrirPickerYTiparFicha(user, "4521", "ablativa");
+      await screen.findByText(/Encontré una extracción con la ficha 4521/);
+      await user.click(screen.getByRole("button", { name: "Vincular" }));
+      // Mismos 2 campos completados a mano en los 2 casos -- lo ÚNICO que
+      // cambia entre una corrida y la otra es si la extracción vinculada
+      // tiene horaAdministracion o no (nunca el resto del formulario).
+      await user.type(labelInput("Actividad administrada (mCi)"), "10");
+      await user.type(labelInput("Lote / cápsula"), "LOTE-X");
+      const sinDatoDeHora = screen.queryByText(/Hora real de administración \(de la extracción\)/) === null;
+      const sinAviso = screen.queryByText(/difiere de la actividad de la extracción/) === null;
+      const disabled = screen.getByRole("button", { name: "Guardar registro" }).disabled;
+      cleanup();
+      actasI131PorTipo = {};
+      return { disabled, sinDatoDeHora, sinAviso };
+    }
+    const sinHora = await prepararYLeerDisabled({});
+    expect(sinHora.sinDatoDeHora).toBe(true);
+    expect(sinHora.sinAviso).toBe(true);
+    const conHora = await prepararYLeerDisabled({ horaAdministracion: new Date() });
+    expect(sinHora.disabled).toBe(conHora.disabled);
+  });
+});

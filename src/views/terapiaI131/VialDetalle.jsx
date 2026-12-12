@@ -16,6 +16,21 @@ import { useAtrasCierraNivel } from "../../hooks/useAtrasCierraNivel.js";
 
 const LINEA_VACIA = () => ({ vialId: "", ml: "" });
 
+// Cambio de diseño (12/12, aprobado por Pablo) -- "Hora real de
+// administración" se carga ACÁ (al extraer), no en el acta del paciente: la
+// administración es inmediata a la extracción, y acá ya se muestran los
+// cálculos de decaimiento. datetime-local necesita "YYYY-MM-DDTHH:mm" en
+// hora LOCAL -- toISOString() convierte a UTC primero y desfasa la hora
+// mostrada en Argentina (UTC-3); mismo helper que ya existe, duplicado a
+// propósito, en PedidoSemanalI131.jsx (sin un módulo compartido todavía).
+function aInputDatetimeLocal(valor) {
+  if (!valor) return "";
+  const d = valor?.toDate ? valor.toDate() : new Date(valor);
+  if (Number.isNaN(d.getTime())) return "";
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 // Detalle de la dilución (25/11, Pablo) -- SOLO si el vial tiene los 2
 // campos nuevos (volumenAlicuota/volumenDiluyente); los viales viejos (los
 // 13 ya cargados, y cualquiera sembrado directo sin estos campos) no tienen
@@ -60,6 +75,19 @@ export function VialDetalle({ vial, estaDecaido, anulacionVial, todosLosViales, 
   // unidad, para poder convertir antes de guardar (ver actividadMedidaEnMCi).
   const [actividadMedida, setActividadMedida] = useState("");
   const [unidadActividadMedida, setUnidadActividadMedida] = useState("uci");
+  // horaAdministracion -- detrás de flagOn (corrección de Pablo, 12/12):
+  // sin la bandera, este campo no existe para NINGÚN vial I-131, no sólo
+  // los del flujo madre/hijo -- el default/reset, la validación, el
+  // payload, el disabled y el JSX se gatean todos más abajo. Acá sólo se
+  // gatea el DEFAULT inicial ("" si la bandera está apagada); con ella
+  // apagada el estado nunca se toca, así que queda "" siempre, y todas las
+  // validaciones/el payload que dependen de horaAdministracion se vuelven
+  // automáticamente inertes sin gating propio (string vacío == falsy).
+  // Default "ahora" al ABRIR el formulario (ver el onClick de "+ Nueva
+  // extracción" más abajo, no acá: este useState sólo corre una vez, al
+  // montar VialDetalle). Editable -- la administración es inmediata a la
+  // extracción, pero puede haber un desfasaje real chico.
+  const [horaAdministracion, setHoraAdministracion] = useState(() => (flagOn ? aInputDatetimeLocal(new Date()) : ""));
   const [pacienteFicha, setPacienteFicha] = useState("");
   const [obs, setObs] = useState("");
   const [guardando, setGuardando] = useState(false);
@@ -201,6 +229,7 @@ export function VialDetalle({ vial, estaDecaido, anulacionVial, todosLosViales, 
   function limpiarForm() {
     setLineas([{ vialId: vial.id, ml: "" }]);
     setActividadMedida(""); setUnidadActividadMedida("uci"); setPacienteFicha(""); setObs("");
+    setHoraAdministracion(flagOn ? aInputDatetimeLocal(new Date()) : "");
   }
 
   // Valor realmente guardado (mCi, campo actividadMedida sin cambios de
@@ -240,6 +269,16 @@ export function VialDetalle({ vial, estaDecaido, anulacionVial, todosLosViales, 
   const fichaYaUsadaEnHijo = fichaObligatoria && fichaNormalizada
     ? extraccionesPacienteActivasDelHijo.some((e) => e.pacienteFicha === fichaNormalizada)
     : false;
+  // horaAdministracion -- única validación de cliente: nunca futura (no hay
+  // "fecha de la extracción" todavía para comparar "no antes de" -- fecha
+  // es serverTimestamp(), recién se resuelve al guardar esta misma acción).
+  // Sin gating propio acá a propósito: con flagOn apagado, horaAdministracion
+  // queda SIEMPRE "" (el default y el reset ya están detrás de flagOn más
+  // arriba), así que horaAdministracionFecha/horaAdministracionFutura caen
+  // solas en null/false -- el gating real está en dónde se USAN (guardarExtraccion,
+  // el payload, el disabled de Guardar y el JSX, todos con flagOn explícito).
+  const horaAdministracionFecha = horaAdministracion ? new Date(horaAdministracion) : null;
+  const horaAdministracionFutura = !!horaAdministracionFecha && horaAdministracionFecha > new Date();
 
   function agregarLinea() {
     setLineas((ls) => [...ls, LINEA_VACIA()]);
@@ -283,7 +322,7 @@ export function VialDetalle({ vial, estaDecaido, anulacionVial, todosLosViales, 
 
   async function guardarExtraccion() {
     const validas = previaLineas.filter((l) => l.valido);
-    if (!validas.length || !actividadMedida || fichaFormatoInvalido || fichaFaltante) return;
+    if (!validas.length || !actividadMedida || fichaFormatoInvalido || fichaFaltante || (flagOn && (!horaAdministracion || horaAdministracionFutura))) return;
     setGuardando(true);
     try {
       await addActaI131Extraccion({
@@ -303,6 +342,7 @@ export function VialDetalle({ vial, estaDecaido, anulacionVial, todosLosViales, 
         desglosePorVial: validas.map((l) => l.desglose),
         actividadCalculada: actividadCalculadaTotal,
         actividadMedida: actividadMedidaEnMCi,
+        ...(flagOn ? { horaAdministracion: horaAdministracionFecha } : {}),
         ...(fichaNormalizada ? { pacienteFicha: fichaNormalizada } : {}),
         usuarioNombre: usuario.nombre, usuarioEmail: usuario.email, observacion: obs.trim(),
       });
@@ -586,7 +626,7 @@ export function VialDetalle({ vial, estaDecaido, anulacionVial, todosLosViales, 
         </div>
       ) : (
         <div className="flex justify-end">
-          <Btn onClick={() => setMostrarForm(true)} disabled={mostrarForm || volumenRestante <= 0}>+ Nueva extracción</Btn>
+          <Btn onClick={() => { setHoraAdministracion(flagOn ? aInputDatetimeLocal(new Date()) : ""); setMostrarForm(true); }} disabled={mostrarForm || volumenRestante <= 0}>+ Nueva extracción</Btn>
         </div>
       )}
 
@@ -678,6 +718,25 @@ export function VialDetalle({ vial, estaDecaido, anulacionVial, todosLosViales, 
               )}
             </div>
           </div>
+          {/* Cambio de diseño (12/12, aprobado por Pablo) -- "Hora real de
+              administración" se carga ACÁ (no en el acta del paciente): la
+              administración es inmediata a la extracción, y acá ya se
+              muestran los cálculos de decaimiento. El acta del paciente la
+              lee de esta extracción al vincularla (TabPacientes.jsx), de
+              sólo lectura ahí. Detrás de flagOn (corrección de Pablo,
+              12/12): sin la bandera, este campo no existe para NINGÚN
+              vial I-131 -- idéntico a antes de este cambio. */}
+          {flagOn && (
+            <>
+              <Input
+                label="Hora real de administración" type="datetime-local"
+                value={horaAdministracion} onChange={(e) => setHoraAdministracion(e.target.value)}
+              />
+              {horaAdministracionFutura && (
+                <p className="text-xs text-red-600 -mt-1">No puede ser futura.</p>
+              )}
+            </>
+          )}
           {hayLineaValida && actividadMedida && Math.abs(actividadMedidaEnMCi - actividadCalculadaTotal) > actividadCalculadaTotal * 0.15 && (
             <div className="text-sm text-amber-700 font-semibold bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
               La actividad medida difiere del cálculo en más de un 15% ({fmtOficialDosUnidades(actividadMedidaEnMCi)} medido vs. {fmtOficialDosUnidades(actividadCalculadaTotal)} calculado). Se guarda igual, sin ocultar la diferencia.
@@ -690,7 +749,7 @@ export function VialDetalle({ vial, estaDecaido, anulacionVial, todosLosViales, 
 
           <div className="flex gap-2 justify-end">
             <Btn variant="outline" onClick={() => { setMostrarForm(false); limpiarForm(); }} disabled={guardando}>Cancelar</Btn>
-            <Btn onClick={guardarExtraccion} disabled={guardando || !hayLineaValida || hayLineaIncompleta || !actividadMedida || fichaFormatoInvalido || fichaFaltante}>
+            <Btn onClick={guardarExtraccion} disabled={guardando || !hayLineaValida || hayLineaIncompleta || !actividadMedida || fichaFormatoInvalido || fichaFaltante || (flagOn && (!horaAdministracion || horaAdministracionFutura))}>
               {guardando ? "Guardando..." : "Guardar extracción"}
             </Btn>
           </div>

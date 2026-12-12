@@ -1242,3 +1242,108 @@ describe("VialDetalle -- Commit 3 (10/12): extraccionesVinculadas con Barrido co
     expect(await screen.findByText(/Dosis para barrido corporal/)).toBeTruthy();
   });
 });
+
+// Cambio de diseño (12/12, aprobado por Pablo) -- "Hora real de
+// administración" se carga ACÁ (al extraer), no en el acta del paciente: la
+// administración es inmediata a la extracción. Default "ahora", editable,
+// única validación de cliente es "no futura" (no hay "fecha de la
+// extracción" todavía contra la que comparar -- fecha es serverTimestamp(),
+// recién se resuelve al guardar esta misma acción). Corrección de Pablo
+// (12/12, revisión del diff): TODO esto detrás de flagOn -- sin la
+// bandera, este campo no puede existir para NINGÚN vial I-131 (no sólo
+// los del flujo madre/hijo), ver el describe de más abajo.
+describe("VialDetalle -- Hora real de administración (cambio de diseño, 12/12, flagOn=true)", () => {
+  async function completarCamposObligatorios(user) {
+    await user.click(await screen.findByRole("button", { name: "+ Nueva extracción" }));
+    await user.type(labelInput("mL extraídos"), "1");
+    await user.type(labelInput("Actividad medida (activímetro)"), "50");
+  }
+
+  test("default 'ahora' al abrir el formulario -- Guardar queda habilitado sin tocar el campo", async () => {
+    const user = userEvent.setup();
+    render(<VialDetalle {...propsBase({ flagOn: true, vial: vial({ actividadCalibrada: 1000, volumenInicial: 10 }) })} />);
+    await completarCamposObligatorios(user);
+    const valor = labelInput("Hora real de administración").value;
+    // Formato datetime-local local (YYYY-MM-DDTHH:mm), nunca vacío ni UTC
+    // crudo -- aInputDatetimeLocal ya evita el desfasaje de toISOString().
+    expect(valor).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/);
+    expect(screen.getByRole("button", { name: "Guardar extracción" }).disabled).toBe(false);
+  });
+
+  test("el payload guardado incluye horaAdministracion como Date, igual al valor tipeado", async () => {
+    const mod = await import("../../services/firestore/actas.js");
+    const user = userEvent.setup();
+    render(<VialDetalle {...propsBase({ flagOn: true, vial: vial({ actividadCalibrada: 1000, volumenInicial: 10 }) })} />);
+    await completarCamposObligatorios(user);
+    const input = labelInput("Hora real de administración");
+    await user.clear(input);
+    await user.type(input, "2026-12-01T10:30");
+
+    await user.click(screen.getByRole("button", { name: "Guardar extracción" }));
+    await waitFor(() => expect(mod.addActaI131Extraccion).toHaveBeenCalled());
+    const payload = mod.addActaI131Extraccion.mock.calls[0][0];
+    expect(payload.horaAdministracion).toBeInstanceOf(Date);
+    expect(payload.horaAdministracion.getTime()).toBe(new Date("2026-12-01T10:30").getTime());
+  });
+
+  test("hora futura -- aviso visible y Guardar BLOQUEADO hasta corregir", async () => {
+    const user = userEvent.setup();
+    render(<VialDetalle {...propsBase({ flagOn: true, vial: vial({ actividadCalibrada: 1000, volumenInicial: 10 }) })} />);
+    await completarCamposObligatorios(user);
+    const input = labelInput("Hora real de administración");
+    await user.clear(input);
+    const futura = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000);
+    const pad = (n) => String(n).padStart(2, "0");
+    await user.type(input, `${futura.getFullYear()}-${pad(futura.getMonth() + 1)}-${pad(futura.getDate())}T10:00`);
+
+    expect(await screen.findByText("No puede ser futura.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Guardar extracción" }).disabled).toBe(true);
+
+    await user.clear(input);
+    await user.type(input, "2026-12-01T10:30");
+    expect(screen.queryByText("No puede ser futura.")).toBeNull();
+    expect(screen.getByRole("button", { name: "Guardar extracción" }).disabled).toBe(false);
+  });
+
+  test("campo borrado por completo -- Guardar BLOQUEADO (obligatorio, nunca se manda vacío)", async () => {
+    const user = userEvent.setup();
+    render(<VialDetalle {...propsBase({ flagOn: true, vial: vial({ actividadCalibrada: 1000, volumenInicial: 10 }) })} />);
+    await completarCamposObligatorios(user);
+    await user.clear(labelInput("Hora real de administración"));
+    expect(screen.getByRole("button", { name: "Guardar extracción" }).disabled).toBe(true);
+  });
+});
+
+// Corrección de Pablo (12/12, revisión del diff) -- con la bandera
+// APAGADA (default en producción hoy), VialDetalle.jsx tiene que
+// comportarse EXACTAMENTE como antes de este cambio: sin el campo nuevo,
+// sin su validación, sin horaAdministracion en el payload, y sin que
+// bloquee Guardar por nada relacionado a "hora" -- para CUALQUIER vial
+// I-131, no sólo los del flujo madre/hijo.
+describe("VialDetalle -- 'Hora real de administración' detrás de flagOn (corrección de Pablo, 12/12)", () => {
+  async function completarCamposObligatorios(user) {
+    await user.click(await screen.findByRole("button", { name: "+ Nueva extracción" }));
+    await user.type(labelInput("mL extraídos"), "1");
+    await user.type(labelInput("Actividad medida (activímetro)"), "50");
+  }
+
+  test("flagOn=false (default) -- el campo no existe, y Guardar queda habilitado sin tocar nada de 'hora'", async () => {
+    const user = userEvent.setup();
+    render(<VialDetalle {...propsBase({ vial: vial({ actividadCalibrada: 1000, volumenInicial: 10 }) })} />); // flagOn por default (false)
+    await completarCamposObligatorios(user);
+    expect(screen.queryByText("Hora real de administración")).toBeNull();
+    expect(screen.queryByText("No puede ser futura.")).toBeNull();
+    expect(screen.getByRole("button", { name: "Guardar extracción" }).disabled).toBe(false);
+  });
+
+  test("flagOn=false -- el payload guardado NO incluye horaAdministracion (ni siquiera undefined)", async () => {
+    const mod = await import("../../services/firestore/actas.js");
+    const user = userEvent.setup();
+    render(<VialDetalle {...propsBase({ vial: vial({ actividadCalibrada: 1000, volumenInicial: 10 }) })} />);
+    await completarCamposObligatorios(user);
+    await user.click(screen.getByRole("button", { name: "Guardar extracción" }));
+    await waitFor(() => expect(mod.addActaI131Extraccion).toHaveBeenCalled());
+    const payload = mod.addActaI131Extraccion.mock.calls[0][0];
+    expect(Object.prototype.hasOwnProperty.call(payload, "horaAdministracion")).toBe(false);
+  });
+});

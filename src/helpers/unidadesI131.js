@@ -23,6 +23,15 @@ export function microCiAMCi(valorMicroCi) {
   return Math.round((valorMicroCi / 1000) * 1e9) / 1e9;
 }
 
+// Inversa de microCiAMCi (cambio de diseño 12/12, aprobado por Pablo) --
+// mismo motivo: evitar artefactos de punto flotante (0.1 * 1000 puede dar
+// 100.00000000000001) al autocompletar Actividad administrada (µCi) desde
+// una actividad guardada en mCi (ver autocompletarDesdeExtraccion,
+// TabPacientes.jsx).
+export function mCiAMicroCi(valorMCi) {
+  return Math.round(valorMCi * 1000 * 1e9) / 1e9;
+}
+
 // Volumen total de la dilución (alícuota del vial original + agua) --
 // mismo motivo que arriba: 0.61 + 100 puede dar 100.61000000000001 en punto
 // flotante. Redondeado a 3 decimales, de sobra para mL de jeringa. Este es
