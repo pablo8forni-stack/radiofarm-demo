@@ -121,11 +121,28 @@ describe("actividadOficialExtraccion -- decaimiento de la extracción hasta la h
     expect(r.diasDiferencia).toBeCloseTo(1, 9);
     expect(r.bloqueado).toBe(false);
   });
-  test("horaAdministracion ANTERIOR a fechaExtraccion -- bloqueado, actividadOficial null (nunca decaimiento negativo)", () => {
+  // Corrección de Pablo (12/12, bug real en staging) -- fechaExtraccion es
+  // el serverTimestamp() de la extracción (se resuelve al GUARDARLA),
+  // mientras que horaAdministracion arranca con default "ahora" al ABRIR
+  // el formulario: con cualquier demora normal entre abrir y guardar,
+  // horaAdministracion queda levemente ANTERIOR a fechaExtraccion en el
+  // caso de uso HABITUAL (nunca se autocompletaba Actividad administrada
+  // por esto), no en uno excepcional -- ya no bloquea, se trata como "0
+  // días de decaimiento" (administración inmediata).
+  test("horaAdministracion ANTERIOR a fechaExtraccion (diferencia grande, 1 hora) -- NO bloquea, actividadOficial == actividadExtraccion (0 días, nunca decaimiento negativo)", () => {
     const horaAdministracion = new Date(AHORA.getTime() - 60 * 60 * 1000); // 1 hora antes
     const r = actividadOficialExtraccion({ actividadExtraccion: 10, fechaExtraccion: AHORA, horaAdministracion });
-    expect(r.bloqueado).toBe(true);
-    expect(r.actividadOficial).toBe(null);
+    expect(r.bloqueado).toBe(false);
+    expect(r.actividadOficial).toBe(10);
+    expect(r.diasDiferencia).toBeLessThan(0); // valor real, negativo, nunca falseado
+  });
+  test("horaAdministracion ANTERIOR a fechaExtraccion (diferencia chica, unos minutos -- el caso real reportado) -- NO bloquea, actividadOficial == actividadExtraccion", () => {
+    const horaAdministracion = new Date(AHORA.getTime() - 3 * 60 * 1000); // 3 minutos antes
+    const r = actividadOficialExtraccion({ actividadExtraccion: 10, fechaExtraccion: AHORA, horaAdministracion });
+    expect(r.bloqueado).toBe(false);
+    expect(r.actividadOficial).toBe(10);
+    expect(r.diasDiferencia).toBeLessThan(0);
+    expect(r.diasDiferencia).toBeCloseTo(-3 / (60 * 24), 9);
   });
   test("acepta Timestamp de Firestore (con .toDate()) igual que un Date crudo -- mismo criterio que aFecha en todo el módulo", () => {
     const comoTimestamp = { toDate: () => AHORA };

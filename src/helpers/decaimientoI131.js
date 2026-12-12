@@ -140,17 +140,29 @@ export function estaDecaidaExtraccion(extraccion, ahora = new Date()) {
 // diferencia de calcularCapsulaOficial (diferenciaDias, granularidad de DÍA
 // completo -- la cápsula se etiqueta un día y se administra otro) acá la
 // diferencia es casi siempre de horas, no de días -- por eso diasTranscurridos
-// (fraccionario), nunca diferenciaDias. bloqueado=true (actividadOficial=null)
-// si horaAdministracion quedara antes que fechaExtraccion -- no debería pasar
-// (VialDetalle.jsx ya lo valida al guardar la extracción), pero el cálculo
-// falla cerrado en vez de devolver un decaimiento "negativo" sin sentido.
-// Redondeo a 2 decimales -- mismo criterio que redondearActividadOficial
-// (capsulaI131.js); no se importa esa función para evitar un import circular
-// (capsulaI131.js ya importa de este archivo), se duplica el one-liner.
+// (fraccionario), nunca diferenciaDias. Redondeo a 2 decimales -- mismo
+// criterio que redondearActividadOficial (capsulaI131.js); no se importa esa
+// función para evitar un import circular (capsulaI131.js ya importa de este
+// archivo), se duplica el one-liner.
+//
+// Corrección de Pablo (12/12, bug real en staging) -- horaAdministracion <
+// fechaExtraccion NO es un caso raro: fechaExtraccion es el serverTimestamp()
+// de la extracción (se resuelve al GUARDARLA), mientras que horaAdministracion
+// arranca con default "ahora" al ABRIR el formulario, antes de guardar --
+// con cualquier demora normal entre abrir y guardar, horaAdministracion
+// queda levemente ANTERIOR a fechaExtraccion en el caso de uso HABITUAL, no
+// en uno excepcional. Antes esto devolvía bloqueado:true/actividadOficial:null
+// (nada se autocompletaba, en Ablativa/Captación/etc.) -- ahora cualquier
+// diferencia negativa se trata como "0 días de decaimiento" (administración
+// inmediata, sin decaer), nunca como error: el PISO en 0 días es sólo para
+// el cálculo de actividadOficial. diasDiferencia sigue devolviendo el valor
+// real (negativo incluido, por transparencia -- nada en TabPacientes.jsx lo
+// lee hoy, pero no hay motivo para falsearlo). bloqueado queda siempre en
+// false -- se mantiene en la forma del objeto para no romper nada que lo
+// lea, pero ya no tiene ningún caso que lo ponga en true.
 export function actividadOficialExtraccion({ actividadExtraccion, fechaExtraccion, horaAdministracion }) {
   const ms = aFecha(horaAdministracion).getTime() - aFecha(fechaExtraccion).getTime();
-  if (ms < 0) return { actividadOficial: null, diasDiferencia: null, bloqueado: true };
   const dias = ms / (1000 * 60 * 60 * 24);
-  const actividadOficial = Math.round(actividadTeorica(actividadExtraccion, dias) * 100) / 100;
+  const actividadOficial = Math.round(actividadTeorica(actividadExtraccion, Math.max(0, dias)) * 100) / 100;
   return { actividadOficial, diasDiferencia: dias, bloqueado: false };
 }
