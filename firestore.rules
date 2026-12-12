@@ -629,6 +629,21 @@ service cloud.firestore {
              (!(existeOrigen && origen.tipo == 'i131_vial' && 'madreId' in origen) ||
                 existsAfter(/databases/$(database)/documents/actas/$('anula_prep_' + anulaId)));
     }
+    // Commit 2b (Decisión (a)/(b), confirmado por Pablo 11/12): una
+    // extracción de vial hijo es una dosis única por N° de ficha -- se usa
+    // en UN SOLO estudio diagnóstico (Captación/Centellograma/Captación+
+    // Centellograma), nunca se reutiliza. El guardián usosDx/uso_dx_
+    // (ver match más abajo) lo garantiza al crear la acta diagnóstica;
+    // esta cascada, misma idea que anulaCascadaMadreHijo arriba, garantiza
+    // que anular esa acta libera el guardián EN EL MISMO BATCH -- sin
+    // esto, un error de carga común (anular y recargar la MISMA
+    // extracción) quedaría bloqueado para siempre.
+    function anulaCascadaUsoDx(anulaId) {
+      let existeOrigen = exists(/databases/$(database)/documents/actas/$(anulaId));
+      let origen = existeOrigen ? get(/databases/$(database)/documents/actas/$(anulaId)).data : {};
+      return !(existeOrigen && esTipoDiagnosticoI131(origen.tipo) && 'extraccionId' in origen) ||
+        existsAfter(/databases/$(database)/documents/actas/$('anula_uso_dx_' + origen.extraccionId + '_' + origen.usoDxIntentoNro));
+    }
     // Reglas de 'anulacion' propiamente dichas, separadas de actaValida()
     // sólo para poder usar `let esLote` UNA vez (función, no expresión
     // inline -- Firestore Rules no admite let dentro de una expresión,
@@ -642,7 +657,7 @@ service cloud.firestore {
     function anulacionDeActaValida(anulaId) {
       let esLote = exists(/databases/$(database)/documents/mibg_lote/$(anulaId));
       return (!esLote || !loteTieneAdministracionActiva(anulaId)) &&
-             (esLote || anulaCascadaMadreHijo(anulaId));
+             (esLote || (anulaCascadaMadreHijo(anulaId) && anulaCascadaUsoDx(anulaId)));
     }
     // Vínculo lote-paciente (Dosis ablativa/Dosis terapéutica/Dosis de
     // barrido corporal -- caso real: hoy una extracción de Parte A y la
@@ -682,6 +697,70 @@ service cloud.firestore {
            d.extraccionId is string && d.extraccionId.size() > 0 &&
            extraccionI131Valida(d.extraccionId))
         : (d.sinExtraccionVial == true && !('extraccionId' in d));
+    }
+    // Commit 2b, ajuste 2 (11/12, confirmado por Pablo): sin campo
+    // cacheado en la extracción -- se lee el vial real al momento de
+    // crear el guardián usosDx (mismo patrón que ya usa i131_extraccion
+    // para madreId en la rama hijoId, más abajo). Con el volumen real
+    // (<10 actas diagnósticas/semana, sólo Sede Central) esta lectura
+    // extra es insignificante, y evita que una extracción vieja (sin el
+    // campo) quede inusable para siempre.
+    function extraccionI131EsDeVialHijo(extraccionId) {
+      let viales = getAfter(/databases/$(database)/documents/actas/$(extraccionId)).data.viales;
+      return viales.size() == 1 &&
+        exists(/databases/$(database)/documents/actas/$(viales[0].vialId)) &&
+        'madreId' in get(/databases/$(database)/documents/actas/$(viales[0].vialId)).data;
+    }
+    // Commit 2b, ajuste 1 (11/12): mismo esquema de intento secuencial
+    // 1..5 que ya usan capsula_/mibg_/fichasUsadas (usoAnuladoDosisUnica/
+    // fichaIntentoHabilitado) -- alcanza con mirar el intento anterior,
+    // misma inducción ya probada ahí. A diferencia de esos 3 (donde el
+    // marcador ES la acta de uso), el guardián usosDx vive en un doc
+    // hermano separado: las 3 actas diagnósticas usan id autogenerado,
+    // no hay un id propio de la acta donde anclar el intento.
+    function usoDxPropioLibre(extraccionId, n) {
+      return !exists(/databases/$(database)/documents/usosDx/$('uso_dx_' + extraccionId + '_' + n));
+    }
+    function usoDxAnulado(extraccionId, n) {
+      return exists(/databases/$(database)/documents/usosDx/$('uso_dx_' + extraccionId + '_' + n)) &&
+        exists(/databases/$(database)/documents/actas/$('anula_uso_dx_' + extraccionId + '_' + n));
+    }
+    function usoDxIntentoHabilitado(extraccionId, intentoNro) {
+      return usoDxPropioLibre(extraccionId, intentoNro) &&
+        (intentoNro == '1'
+          ? true
+          : intentoNro == '2' ? usoDxAnulado(extraccionId, '1')
+          : intentoNro == '3' ? usoDxAnulado(extraccionId, '2')
+          : intentoNro == '4' ? usoDxAnulado(extraccionId, '3')
+          : usoDxAnulado(extraccionId, '4'));
+    }
+    // Guardián en sí: create-only, evita que la misma extracción de vial
+    // hijo alimente dos estudios diagnósticos activos a la vez.
+    function usoDxValido(id, d) {
+      return 'extraccionId' in d && d.extraccionId is string && d.extraccionId.size() > 0 &&
+        d.intentoNro in ['1', '2', '3', '4', '5'] &&
+        id == 'uso_dx_' + d.extraccionId + '_' + d.intentoNro &&
+        usoDxIntentoHabilitado(d.extraccionId, d.intentoNro) &&
+        extraccionI131Valida(d.extraccionId) &&
+        extraccionI131EsDeVialHijo(d.extraccionId);
+    }
+    // Commit 2b (Decisión 10, PASO 1): extraccionId/sinExtraccionVial
+    // opcional todavía -- mismo campo y misma función XOR que ya usan
+    // ablativa/dosis/dosis_barrido, no uno nuevo. Si viene extraccionId,
+    // el guardián usosDx (ver match más abajo) ya garantizó en SU PROPIA
+    // escritura que es de vial hijo y que no está repetida; acá sólo se
+    // confirma que ese guardián se creó EN ESTA MISMA escritura (no que
+    // ya existía de antes -- sin el !exists(), una segunda acta
+    // diagnóstica podría reusar gratis el guardián que ya creó una
+    // primera, sin crear uno propio, y volver a usar la misma extracción).
+    function vinculoDiagnosticoI131Valido(d) {
+      return (!('extraccionId' in d) && !('sinExtraccionVial' in d))
+        || ('sinExtraccionVial' in d && vinculoExtraccionI131Valido(d))
+        || ('extraccionId' in d &&
+            vinculoExtraccionI131Valido(d) &&
+            d.usoDxIntentoNro in ['1', '2', '3', '4', '5'] &&
+            !exists(/databases/$(database)/documents/usosDx/$('uso_dx_' + d.extraccionId + '_' + d.usoDxIntentoNro)) &&
+            existsAfter(/databases/$(database)/documents/usosDx/$('uso_dx_' + d.extraccionId + '_' + d.usoDxIntentoNro)));
     }
     function vialesI131NoAnulados(viales) {
       return viales.size() <= 4 &&
@@ -838,7 +917,8 @@ service cloud.firestore {
                    d.pacienteNombre is string && d.pacienteNombre.size() > 0 &&
                    d.pacienteDni is string && d.pacienteDni.size() > 0 &&
                    d.actividadAdministrada is number && d.actividadAdministrada > 0 &&
-                   d.unidadActividad == 'uCi')
+                   d.unidadActividad == 'uCi' &&
+                   vinculoDiagnosticoI131Valido(d))
                 : d.tipo == 'i131_barrido'
                   ? (fichaValida(d.pacienteFicha) && d.fichaIntentoNro in ['1', '2', '3', '4', '5'] && fichaIntentoHabilitado(d.sedeId, d.pacienteFicha, d.fichaIntentoNro) &&
                      d.pacienteNombre is string && d.pacienteNombre.size() > 0 &&
@@ -1470,6 +1550,18 @@ service cloud.firestore {
       // Fase 1A: sólo admin/técnico pueden crear -- una ficha falsa de
       // administrativa bloquearía ese número para un técnico real.
       allow create: if tieneAcceso() && (isAdmin() || miRol().rol == 'tecnico') && fichaUsadaValida(id);
+      allow update, delete: if false;
+    }
+
+    // Commit 2b (Decisión (b), 11/12): guardián de uso diagnóstico de una
+    // extracción de vial hijo -- no es un hecho clínico, es un marcador
+    // de uso, mismo criterio que generadoresVistos/fichasUsadas (vive
+    // fuera de `actas`). Su anulación (liberación) vive en `actas`,
+    // reusando la rama genérica 'anulacion' que ya usa todo el sistema
+    // (anula_uso_dx_{extraccionId}_{n} -- mismo patrón que anula_ficha_).
+    match /usosDx/{id} {
+      allow read: if tieneAccesoI131();
+      allow create: if tieneAccesoI131() && usoDxValido(id, request.resource.data);
       allow update, delete: if false;
     }
 

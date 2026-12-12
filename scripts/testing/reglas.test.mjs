@@ -2497,6 +2497,153 @@ test("control positivo: volumenDiluyente == 0 -- aceptado", async () => {
 });
 // =====================================================================
 
+// =====================================================================
+// Commit 2b, PASO 1 (11/12) -- guardián usosDx/uso_dx_{extraccionId}_{n}:
+// evita que la misma extracción de vial hijo alimente dos estudios
+// diagnósticos (Captación/Centellograma/Captación+Centellograma) a la
+// vez, con liberación en cascada al anular (mismo esquema de intento
+// secuencial que capsula_/mibg_/fichasUsadas). SOLO reglas -- el campo
+// extraccionId/sinExtraccionVial/usoDxIntentoNro en estos 3 tipos sigue
+// siendo OPCIONAL en este paso, Paso 2 (pantalla) todavía no existe.
+async function crearHijoConExtraccion({ usuarioEmail, lote = "2B-HIJO" }) {
+  const madreRef = await addDoc(collection(db, "actas"), madreBase({ usuarioEmail, lote: `${lote}-MADRE` }));
+  const { hijoRef } = await crearHijoConPreparacion({ madreId: madreRef.id, usuarioEmail });
+  const extraccionRef = await addDoc(collection(db, "actas"), extraccionBase(hijoRef.id, { sedeId: SEDE_A, usuarioEmail }));
+  return { madreRef, hijoRef, extraccionRef };
+}
+function usoDxBase(extraccionId, intentoNro, overrides = {}) {
+  return { extraccionId, intentoNro, sedeId: SEDE_A, fecha: serverTimestamp(), ...overrides };
+}
+
+test("control positivo: Captación + guardián usosDx juntos, en el mismo batch, con extracción de vial HIJO -- aceptado", async () => {
+  await loguearComo(PERSONAS.admin);
+  const { extraccionRef } = await crearHijoConExtraccion({ usuarioEmail: PERSONAS.admin.email, lote: "2B-CASO1" });
+  const captRef = doc(collection(db, "actas"));
+  const batch = writeBatch(db);
+  batch.set(captRef, i131Base("i131_captacion", {
+    usuarioEmail: PERSONAS.admin.email, actividadAdministrada: 100, unidadActividad: "uCi",
+    extraccionId: extraccionRef.id, usoDxIntentoNro: "1",
+  }));
+  batch.set(doc(db, "usosDx", `uso_dx_${extraccionRef.id}_1`), usoDxBase(extraccionRef.id, "1", { usuarioEmail: PERSONAS.admin.email }));
+  await batch.commit();
+  const snap = await getDoc(captRef);
+  assert.ok(snap.exists());
+});
+
+test("Captación + guardián con extracción de vial MADRE (no hijo) -- rechazado", async () => {
+  await loguearComo(PERSONAS.admin);
+  const madreRef = await addDoc(collection(db, "actas"), madreBase({ usuarioEmail: PERSONAS.admin.email, lote: "2B-CASO2-MADRE" }));
+  const extraccionRef = await addDoc(collection(db, "actas"), extraccionBase(madreRef.id, { sedeId: SEDE_A, usuarioEmail: PERSONAS.admin.email }));
+  const captRef = doc(collection(db, "actas"));
+  const batch = writeBatch(db);
+  batch.set(captRef, i131Base("i131_captacion", {
+    usuarioEmail: PERSONAS.admin.email, actividadAdministrada: 100, unidadActividad: "uCi",
+    extraccionId: extraccionRef.id, usoDxIntentoNro: "1",
+  }));
+  batch.set(doc(db, "usosDx", `uso_dx_${extraccionRef.id}_1`), usoDxBase(extraccionRef.id, "1", { usuarioEmail: PERSONAS.admin.email }));
+  await assertPermissionDenied(() => batch.commit());
+});
+
+// Cubre específicamente el !exists()/existsAfter() de vinculoDiagnosticoI131Valido:
+// sin ese !exists(), una SEGUNDA acta diagnóstica podría apuntar al
+// guardián que ya creó una PRIMERA (legítima), sin crear uno propio en
+// su propio batch -- reusando gratis la misma extracción.
+test("Captación SIN crear su propio guardián, apuntando a un uso_dx ya existente de un uso anterior legítimo -- rechazado", async () => {
+  await loguearComo(PERSONAS.admin);
+  const { extraccionRef } = await crearHijoConExtraccion({ usuarioEmail: PERSONAS.admin.email, lote: "2B-CASO3" });
+  const batch1 = writeBatch(db);
+  const capt1Ref = doc(collection(db, "actas"));
+  batch1.set(capt1Ref, i131Base("i131_captacion", {
+    usuarioEmail: PERSONAS.admin.email, actividadAdministrada: 100, unidadActividad: "uCi",
+    extraccionId: extraccionRef.id, usoDxIntentoNro: "1",
+  }));
+  batch1.set(doc(db, "usosDx", `uso_dx_${extraccionRef.id}_1`), usoDxBase(extraccionRef.id, "1", { usuarioEmail: PERSONAS.admin.email }));
+  await batch1.commit();
+
+  // Segunda acta, MISMO extraccionId/intento, SIN escribir un guardián
+  // nuevo en este batch -- el guardián de la línea de arriba ya existe
+  // de ANTES de esta escritura (exists() sería true), así que el
+  // !exists() de vinculoDiagnosticoI131Valido tiene que rechazarla.
+  await assertPermissionDenied(() =>
+    addDoc(collection(db, "actas"), i131Base("i131_centellograma", {
+      usuarioEmail: PERSONAS.admin.email, actividadAdministrada: 100, unidadActividad: "uCi",
+      extraccionId: extraccionRef.id, usoDxIntentoNro: "1",
+    }))
+  );
+});
+
+test("anular la Captación del caso 1 libera el guardián (anula_uso_dx_..._1) y habilita el intento '2' para la MISMA extracción", async () => {
+  await loguearComo(PERSONAS.admin);
+  const { extraccionRef } = await crearHijoConExtraccion({ usuarioEmail: PERSONAS.admin.email, lote: "2B-CASO4" });
+  const captRef = doc(collection(db, "actas"));
+  const batchAlta = writeBatch(db);
+  batchAlta.set(captRef, i131Base("i131_captacion", {
+    usuarioEmail: PERSONAS.admin.email, actividadAdministrada: 100, unidadActividad: "uCi",
+    extraccionId: extraccionRef.id, usoDxIntentoNro: "1",
+  }));
+  batchAlta.set(doc(db, "usosDx", `uso_dx_${extraccionRef.id}_1`), usoDxBase(extraccionRef.id, "1", { usuarioEmail: PERSONAS.admin.email }));
+  await batchAlta.commit();
+
+  // Cascada manual (Paso 2/anularActaTransaction todavía no la conoce --
+  // se prueba la REGLA, no el servicio): anular la acta Y su guardián en
+  // el mismo batch, igual que exige anulaCascadaUsoDx.
+  const batchAnula = writeBatch(db);
+  batchAnula.set(doc(db, "actas", `anula_${captRef.id}`), {
+    tipo: "anulacion", anulaId: captRef.id, sedeId: SEDE_A, fecha: serverTimestamp(),
+    motivo: "Test", usuarioEmail: PERSONAS.admin.email, usuarioNombre: "Admin",
+  });
+  batchAnula.set(doc(db, "actas", `anula_uso_dx_${extraccionRef.id}_1`), {
+    tipo: "anulacion", anulaId: `uso_dx_${extraccionRef.id}_1`, sedeId: SEDE_A, fecha: serverTimestamp(),
+    motivo: "Test", usuarioEmail: PERSONAS.admin.email, usuarioNombre: "Admin",
+  });
+  await batchAnula.commit();
+
+  // Caso 5: con el intento '1' anulado, una NUEVA acta + guardián con la
+  // MISMA extracción e intentoNro '2' se acepta -- la corrección
+  // (anular y recargar) nunca queda bloqueada para siempre.
+  const capt2Ref = doc(collection(db, "actas"));
+  const batch2 = writeBatch(db);
+  batch2.set(capt2Ref, i131Base("i131_captacion", {
+    usuarioEmail: PERSONAS.admin.email, actividadAdministrada: 100, unidadActividad: "uCi",
+    extraccionId: extraccionRef.id, usoDxIntentoNro: "2",
+  }));
+  batch2.set(doc(db, "usosDx", `uso_dx_${extraccionRef.id}_2`), usoDxBase(extraccionRef.id, "2", { usuarioEmail: PERSONAS.admin.email }));
+  await batch2.commit();
+  const snap = await getDoc(capt2Ref);
+  assert.ok(snap.exists());
+});
+
+test("intento '6' para el guardián usosDx es rechazado (tope fijo de la lista, mismo criterio que capsula_/mibg_/ficha)", async () => {
+  await loguearComo(PERSONAS.admin);
+  const { extraccionRef } = await crearHijoConExtraccion({ usuarioEmail: PERSONAS.admin.email, lote: "2B-CASO6" });
+  await assertPermissionDenied(() =>
+    setDoc(doc(db, "usosDx", `uso_dx_${extraccionRef.id}_6`), usoDxBase(extraccionRef.id, "6", { usuarioEmail: PERSONAS.admin.email }))
+  );
+});
+
+test("extracción con 2 viales combinados (madre+hijo) -- el guardián NO se puede crear (viales.size() != 1)", async () => {
+  await loguearComo(PERSONAS.admin);
+  const madreRef = await addDoc(collection(db, "actas"), madreBase({ usuarioEmail: PERSONAS.admin.email, lote: "2B-CASO7-MADRE" }));
+  const { hijoRef } = await crearHijoConPreparacion({ madreId: madreRef.id, usuarioEmail: PERSONAS.admin.email });
+  const extraccionRef = await addDoc(collection(db, "actas"), extraccionBase(madreRef.id, {
+    sedeId: SEDE_A, usuarioEmail: PERSONAS.admin.email,
+    viales: [{ vialId: madreRef.id, mlExtraidos: 1 }, { vialId: hijoRef.id, mlExtraidos: 0.5 }],
+  }));
+  await assertPermissionDenied(() =>
+    setDoc(doc(db, "usosDx", `uso_dx_${extraccionRef.id}_1`), usoDxBase(extraccionRef.id, "1", { usuarioEmail: PERSONAS.admin.email }))
+  );
+});
+
+test("control: Captación sin extraccionId ni sinExtraccionVial sigue aceptándose igual que hoy (vínculo opcional en PASO 1)", async () => {
+  await loguearComo(PERSONAS.admin);
+  const ref = await addDoc(collection(db, "actas"), i131Base("i131_captacion", {
+    usuarioEmail: PERSONAS.admin.email, actividadAdministrada: 100, unidadActividad: "uCi",
+  }));
+  const snap = await getDoc(ref);
+  assert.ok(snap.exists());
+});
+// =====================================================================
+
 // Resultados de %Captación (Parte B): mismo gate estricto que Stock de
 // viales (lectura y escritura, ver esTipoStockI131), vinculado por
 // dosisActaId al registro diagnóstico original.
