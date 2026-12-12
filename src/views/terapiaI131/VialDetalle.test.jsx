@@ -828,18 +828,55 @@ describe("VialDetalle -- D2: no anular un stock hijo con extracciones de pacient
     return { id: "ex1", viales: [{ vialId: "h1", mlExtraidos: 0.1 }], actividadCalculada: 10, actividadMedida: 9.8, ...overrides };
   }
 
-  test("con una extracción de paciente activa -- botón deshabilitado, mensaje EXACTO de Pablo", async () => {
-    render(<VialDetalle {...propsBase({ vial: hijoVial(), esAdmin: true, flagOn: true, extracciones: [extraccionPaciente()] })} />);
-    await screen.findByText("HIJO-1");
-    expect(screen.getByText("Anular stock").disabled).toBe(true);
-    expect(await screen.findByText("Este stock hijo tiene extracciones de pacientes sin anular. Anulalas primero y después anulá el stock hijo.")).toBeTruthy();
+  // Commit "Anular stock" en el hijo (11/12, aprobado por Pablo): ya NO es
+  // disabled real (un botón deshabilitado no responde al tap en celular)
+  // -- el bloqueo se hace en el handler. La línea gris es informativa y
+  // permanente; la explicación completa (con el link) aparece SOLO
+  // después de tocar el botón bloqueado.
+  test("con una extracción de paciente activa -- botón habilitado, línea gris visible de entrada, explicación sólo tras tocar, nunca llama a onAnular", async () => {
+    const onAnular = vi.fn();
+    render(<VialDetalle {...propsBase({ vial: hijoVial(), esAdmin: true, flagOn: true, extracciones: [extraccionPaciente()], onAnular })} />);
+    const boton = await screen.findByText("Anular stock");
+    expect(boton.disabled).toBe(false);
+    expect(screen.getByText("Requiere anular antes 1 extracción")).toBeTruthy();
+    expect(screen.queryByText("Este stock hijo tiene 1 extracción de pacientes sin anular. Anulalas primero y después anulá el stock hijo.")).toBeNull();
+
+    const user = userEvent.setup();
+    await user.click(boton);
+    expect(onAnular).not.toHaveBeenCalled();
+    expect(await screen.findByText("Este stock hijo tiene 1 extracción de pacientes sin anular. Anulalas primero y después anulá el stock hijo.")).toBeTruthy();
+    expect(screen.getByText("Extracciones de este vial")).toBeTruthy();
   });
 
-  test("con la extracción ANULADA -- no cuenta, botón habilitado", async () => {
+  test("con DOS extracciones de paciente activas -- plural correcto en la línea gris y en la explicación", async () => {
+    const onAnular = vi.fn();
+    render(<VialDetalle {...propsBase({ vial: hijoVial(), esAdmin: true, flagOn: true, extracciones: [extraccionPaciente(), extraccionPaciente({ id: "ex2" })], onAnular })} />);
+    const boton = await screen.findByText("Anular stock");
+    expect(boton.disabled).toBe(false);
+    expect(screen.getByText("Requiere anular antes 2 extracciones")).toBeTruthy();
+
+    const user = userEvent.setup();
+    await user.click(boton);
+    expect(onAnular).not.toHaveBeenCalled();
+    expect(await screen.findByText("Este stock hijo tiene 2 extracciones de pacientes sin anular. Anulalas primero y después anulá el stock hijo.")).toBeTruthy();
+  });
+
+  test("tocar 'Extracciones de este vial' hace scroll a la lista, sin reventar en jsdom", async () => {
+    render(<VialDetalle {...propsBase({ vial: hijoVial(), esAdmin: true, flagOn: true, extracciones: [extraccionPaciente()] })} />);
+    const boton = await screen.findByText("Anular stock");
+    const user = userEvent.setup();
+    await user.click(boton);
+    await user.click(await screen.findByText("Extracciones de este vial"));
+    expect(document.getElementById("extracciones-de-este-vial")).toBeTruthy();
+  });
+
+  test("con la extracción ANULADA -- no cuenta, botón habilitado, sin línea gris ni explicación (N=0)", async () => {
     const anulaciones = new Map([["ex1", { motivo: "corrección" }]]);
     render(<VialDetalle {...propsBase({ vial: hijoVial(), esAdmin: true, flagOn: true, extracciones: [extraccionPaciente()], anulaciones })} />);
     await screen.findByText("HIJO-1");
     expect(screen.getByText("Anular stock").disabled).toBe(false);
+    expect(screen.queryByText(/Requiere anular antes/)).toBeNull();
+    expect(screen.queryByText(/tiene \d+ extracci[oó]n(es)? de pacientes sin anular/)).toBeNull();
   });
 
   test("la propia preparación (hijoId) del hijo NO cuenta como extracción de paciente", async () => {
@@ -859,11 +896,12 @@ describe("VialDetalle -- D2: no anular un stock hijo con extracciones de pacient
   // encuentra una extracción vieja SI llega en la prop `extracciones` --
   // no prueba que la ventana del padre (TabStockViales.jsx#fechaMinimaVigentes)
   // siempre la incluya; ese es un argumento matemático aparte (ver informe).
-  test("una extracción de paciente VIEJA (muchos días antes) -- D2 la detecta igual si está en la prop extracciones", async () => {
+  test("una extracción de paciente VIEJA (muchos días antes) -- D2 la detecta igual si está en la prop extracciones, botón habilitado igual", async () => {
     const vieja = extraccionPaciente({ id: "ex-vieja", fecha: new Date("2026-01-01T10:00:00") });
     render(<VialDetalle {...propsBase({ vial: hijoVial(), esAdmin: true, flagOn: true, extracciones: [vieja] })} />);
     await screen.findByText("HIJO-1");
-    expect(screen.getByText("Anular stock").disabled).toBe(true);
+    expect(screen.getByText("Anular stock").disabled).toBe(false);
+    expect(screen.getByText("Requiere anular antes 1 extracción")).toBeTruthy();
   });
 
   test("con la bandera apagada -- nunca bloquea, aunque haya extracciones de paciente activas", async () => {
@@ -904,14 +942,14 @@ describe("VialDetalle -- D2 en un hijo DECAÍDO: nunca evalúa sobre un historia
     expect(await screen.findByText(/Verificando qué extracciones/)).toBeTruthy();
   });
 
-  test("una vez resuelto el historial completo -- D2 bloquea por una extracción que sólo está ahí, nunca en la ventana (vacía) de vigentes", async () => {
+  test("una vez resuelto el historial completo -- D2 detecta la extracción que sólo está ahí, nunca en la ventana (vacía) de vigentes; botón habilitado, línea gris visible", async () => {
     const mod = await import("../../services/firestore/actas.js");
     const extraccionVieja = { id: "ex-vieja", viales: [{ vialId: "h1", mlExtraidos: 0.1 }], actividadCalculada: 10, actividadMedida: 9.8 };
     mod.actasDesdeFecha.mockResolvedValue([extraccionVieja]);
     render(<VialDetalle {...propsBase({ vial: hijoDecaido(), estaDecaido: true, esAdmin: true, flagOn: true, extracciones: [] })} />);
     await screen.findByText("HIJO-DECAIDO");
-    expect(await screen.findByText("Este stock hijo tiene extracciones de pacientes sin anular. Anulalas primero y después anulá el stock hijo.")).toBeTruthy();
-    expect(screen.getByText("Anular stock").disabled).toBe(true);
+    expect(await screen.findByText("Requiere anular antes 1 extracción")).toBeTruthy();
+    expect(screen.getByText("Anular stock").disabled).toBe(false);
   });
 });
 

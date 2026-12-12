@@ -162,11 +162,36 @@ export function VialDetalle({ vial, estaDecaido, anulacionVial, todosLosViales, 
   // instante (falso negativo: dejaría anular con extracciones activas que
   // todavía no llegaron) en vez de tapar la decisión hasta tener el dato
   // real completo.
+  // bloqueoAnular (11/12, ajuste "Anular stock" en el hijo, aprobado por
+  // Pablo): a partir de este commit SÓLO cubre los 2 casos que siguen
+  // deshabilitando el botón de verdad -- "Verificando..." y el stock
+  // MADRE con hijos activos (textoHijosActivos), ninguno de los dos
+  // tocado. El caso hijo-con-extracciones-sin-anular se separó abajo
+  // (extraccionesSinAnularDelHijo) porque deja de ser un disabled real:
+  // un botón deshabilitado no responde al tap en celular, así que ahí el
+  // bloqueo se hace en el handler, no en el atributo.
   const bloqueoAnular = !flagOn ? null
     : !anulacionesCargadas || cargandoHistorialDecaido ? "Verificando qué extracciones/stock hijo están anulados..."
     : hijosActivos.length > 0 ? textoHijosActivos(hijosActivos.length)
-    : extraccionesPacienteActivasDelHijo.length > 0 ? "Este stock hijo tiene extracciones de pacientes sin anular. Anulalas primero y después anulá el stock hijo."
     : null;
+  // Mismo criterio EXACTO que antes (extraccionesPacienteActivasDelHijo,
+  // sin tocar) -- sólo cambia cómo se presenta, nunca qué cuenta como "sin
+  // anular".
+  const extraccionesSinAnularDelHijo = flagOn && !bloqueoAnular ? extraccionesPacienteActivasDelHijo.length : 0;
+  const [intentoBloqueado, setIntentoBloqueado] = useState(false);
+  function textoExtraccionesSinAnularDelHijo(n) {
+    return `Este stock hijo tiene ${n} extracci${n === 1 ? "ón" : "ones"} de pacientes sin anular. Anulalas primero y después anulá el stock hijo.`;
+  }
+  function manejarClickAnularHijo() {
+    if (bloqueoAnular) return;
+    if (extraccionesSinAnularDelHijo > 0) { setIntentoBloqueado(true); return; }
+    onAnular(vial);
+  }
+  function irAExtraccionesDelVial() {
+    // scrollIntoView?. (no solo el elemento) -- jsdom (tests) no lo
+    // implementa en absoluto, a diferencia de cualquier navegador real.
+    document.getElementById("extracciones-de-este-vial")?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+  }
 
   const volumenExtraido = volumenExtraidoDe(vial.id, extraccionesDeEsteVialVigentes);
   const volumenRestante = Math.max(0, vial.volumenInicial - volumenExtraido);
@@ -461,24 +486,47 @@ export function VialDetalle({ vial, estaDecaido, anulacionVial, todosLosViales, 
             <div className="text-xs text-gray-400">{catalogo.sedes[vial.sedeId]?.short || "—"}</div>
           </div>
           {esAdmin && !anulacionVial && (
-            <button
-              onClick={() => onAnular(vial)}
-              disabled={!!bloqueoAnular}
-              title={bloqueoAnular || undefined}
-              className="text-xs text-orange-500 hover:text-orange-700 font-semibold px-2 py-1 rounded-lg hover:bg-orange-50 transition min-h-11 md:min-h-0 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent"
-            >
-              {flagOn ? "Anular stock" : "Anular vial"}
-            </button>
+            <div className="flex flex-col items-end gap-0.5">
+              <button
+                onClick={manejarClickAnularHijo}
+                disabled={!!bloqueoAnular}
+                title={bloqueoAnular || undefined}
+                className="text-xs text-orange-500 hover:text-orange-700 font-semibold px-2 py-1 rounded-lg hover:bg-orange-50 transition min-h-11 md:min-h-0 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent"
+              >
+                {flagOn ? "Anular stock" : "Anular vial"}
+              </button>
+              {/* Punto 4 (commit "Anular stock" en el hijo, 11/12,
+                  aprobado por Pablo) -- informativa, no alarma: visible
+                  siempre que falte anular algo, SIN esperar a que se
+                  toque el botón. */}
+              {extraccionesSinAnularDelHijo > 0 && (
+                <div className="text-[11px] text-gray-400">Requiere anular antes {extraccionesSinAnularDelHijo} extracci{extraccionesSinAnularDelHijo === 1 ? "ón" : "ones"}</div>
+              )}
+            </div>
           )}
         </div>
         {anulacionVial && (
           <div className="text-xs text-orange-500 font-semibold mb-3">ANULADO: {anulacionVial.motivo}</div>
         )}
         {/* D9/D2 (Etapa 3b-2a): bloqueo escalonado -- mensaje EXACTO
-            (textos de Pablo, 29/11), nunca se inventa uno nuevo. */}
+            (textos de Pablo, 29/11), nunca se inventa uno nuevo. Desde el
+            commit "Anular stock" en el hijo (11/12) este banner ámbar ya
+            NO cubre el caso hijo-con-extracciones-sin-anular -- ver el
+            bloque gris de abajo, que reemplaza al banner permanente que
+            había acá (el ámbar queda reservado para avisos que piden
+            atención, pedido explícito de Pablo). */}
         {esAdmin && !anulacionVial && bloqueoAnular && (
           <div className="text-xs text-amber-700 font-medium bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 mb-3">
             {bloqueoAnular}
+          </div>
+        )}
+        {/* Explicación del bloqueo hijo -- sólo aparece DESPUÉS de tocar
+            el botón bloqueado (nunca permanente, a diferencia del banner
+            ámbar que reemplaza); gris, no ámbar (punto 6 del pedido). */}
+        {esAdmin && !anulacionVial && intentoBloqueado && extraccionesSinAnularDelHijo > 0 && (
+          <div className="text-xs text-gray-600 bg-gray-50 border border-gray-200 rounded-xl px-3 py-2 mb-3">
+            {textoExtraccionesSinAnularDelHijo(extraccionesSinAnularDelHijo)}{" "}
+            <button type="button" onClick={irAExtraccionesDelVial} className="text-blue-600 hover:text-blue-800 underline font-semibold">Extracciones de este vial</button>
           </div>
         )}
         {cargandoHistorialDecaido && (
@@ -627,7 +675,7 @@ export function VialDetalle({ vial, estaDecaido, anulacionVial, todosLosViales, 
         </div>
       )}
 
-      <div className="bg-white rounded-2xl shadow-sm border border-gray-100">
+      <div id="extracciones-de-este-vial" className="bg-white rounded-2xl shadow-sm border border-gray-100">
         <div className="px-4 py-3 border-b border-gray-100 flex items-center justify-between">
           <span className="text-xs font-bold text-gray-500 uppercase tracking-wide">Extracciones de este {flagOn ? "stock" : "vial"}</span>
           <Badge color="blue">{extraccionesDelVial.length}</Badge>

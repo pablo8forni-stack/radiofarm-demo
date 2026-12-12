@@ -1218,6 +1218,22 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
   function extraccionTieneOrigenDeHijo(e) {
     return (e.viales || []).some((p) => !!vialesI131PorId.get(p.vialId)?.madreId);
   }
+  // origenExtraccion (Commit "origen visible en la propuesta de vínculo por
+  // ficha", 11/12, aprobado por Pablo) -- texto del origen para mostrar
+  // ANTES de confirmar el vínculo (bloques de propuesta por ficha, ver
+  // JSX), no solo en el aviso ámbar posterior (extraccionTieneOrigenDeHijo
+  // arriba, que sigue sin tocarse). Mismos lookups, mismo criterio de
+  // "falla abierto": un vial no encontrado en vialesI131PorId NUNCA se
+  // muestra como "MADRE" por defecto -- se informa aparte, explícito.
+  function origenExtraccion(e) {
+    const viales = e.viales || [];
+    const resueltos = viales.map((p) => vialesI131PorId.get(p.vialId));
+    if (resueltos.some((v) => !v)) return "origen no disponible";
+    const hayHijo = resueltos.some((v) => !!v.madreId);
+    const hayMadre = resueltos.some((v) => !v.madreId);
+    if (hayHijo && hayMadre) return "vial MADRE y HIJO combinados";
+    return hayHijo ? "vial HIJO" : "vial MADRE";
+  }
   // Sin useMemo a propósito -- cálculo chico (1 lookup + un .some() sobre
   // como mucho un par de viales combinados), recomputarlo en cada render
   // es más simple y más seguro que mantener un array de deps correcto a
@@ -2382,7 +2398,7 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
                     de los ajustes) NO bloquea la propuesta, sólo informa. */}
                 {propuestaFichaUnica && (
                   <div className="text-sm text-blue-700 bg-blue-50 border border-blue-100 rounded-lg px-3 py-2 flex flex-col gap-2">
-                    <div>Encontré una extracción con la ficha {fichaParaMatchExtraccion}: <span className="font-semibold">{etiquetaExtraccion(propuestaFichaUnica)}</span>. ¿Vincularla?</div>
+                    <div>Encontré una extracción con la ficha {fichaParaMatchExtraccion}: <span className="font-semibold">extracción de {origenExtraccion(propuestaFichaUnica)}, lote {etiquetaExtraccion(propuestaFichaUnica)}</span>. ¿Vincularla?</div>
                     {estaDecaidaExtraccion(propuestaFichaUnica, ahoraVinculaciones) && (
                       <div className="text-amber-700 font-semibold">Decaída por debajo de 0,5 mCi -- se hizo hace {Math.round(diasTranscurridos(propuestaFichaUnica.fecha, ahoraVinculaciones))} día{Math.round(diasTranscurridos(propuestaFichaUnica.fecha, ahoraVinculaciones)) !== 1 ? "s" : ""}.</div>
                     )}
@@ -2413,7 +2429,7 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
                       const dias = Math.round(diasTranscurridos(e.fecha, ahoraVinculaciones));
                       return (
                         <div key={e.id} className="flex items-center justify-between gap-2">
-                          <span>{etiquetaExtraccion(e)}{decaida ? ` -- decaída, hace ${dias} día${dias !== 1 ? "s" : ""}` : ""}</span>
+                          <span>{etiquetaExtraccion(e)}{decaida ? ` -- decaída, hace ${dias} día${dias !== 1 ? "s" : ""}` : ""} <span className="text-xs text-gray-500">({origenExtraccion(e)})</span></span>
                           <Btn size="sm" onClick={() => vincularPropuestaFicha(e)}>Vincular</Btn>
                         </div>
                       );

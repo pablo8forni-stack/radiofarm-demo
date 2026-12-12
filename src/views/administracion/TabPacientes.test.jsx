@@ -3481,6 +3481,82 @@ describe("TabPacientes -- Commit 2a (10/12): propuesta de vínculo por ficha en 
   });
 });
 
+// Commit "origen visible en la propuesta de vínculo por ficha" (11/12,
+// aprobado por Pablo, opción A) -- el origen (madre/hijo/combinado/no
+// disponible) tiene que estar ANTES de confirmar, en el propio bloque de
+// propuesta, no solo en el aviso ámbar posterior (extraccionTieneOrigenDeHijo,
+// que sigue sin tocarse -- ver el describe de esa función más arriba).
+describe("TabPacientes -- origen visible en la propuesta de vínculo por ficha (11/12)", () => {
+  function extraccionFicha(overrides = {}) {
+    return { id: "ex1", tipo: "i131_extraccion", fecha: new Date(), actividadMedida: 50, actividadCalculada: 50, viales: [], pacienteFicha: "4521", ...overrides };
+  }
+  async function abrirPickerYTiparFicha(user, ficha, tipo = "ablativa") {
+    render(<TabPacientes catalogo={catalogo} usuario={usuarioConAccesoI131} esAdmin={false} onToast={vi.fn()} nav={null} />);
+    await user.click(await screen.findByText("+ Manual"));
+    await user.click(screen.getByText("¿Es un caso distinto a Tc-99m?"));
+    await user.selectOptions(labelInput("Isótopo"), "i131");
+    await user.selectOptions(labelInput("Tipo de registro"), tipo);
+    const fichaInput = labelInput("N° de Ficha");
+    await user.type(fichaInput, ficha);
+    fichaInput.blur();
+  }
+  afterEach(() => { actasI131PorTipo = {}; actasI131Callbacks = {}; anulacionesParaTest = []; });
+
+  test("1 coincidencia, extracción de vial MADRE -- 'vial MADRE' visible ANTES de confirmar", async () => {
+    actasI131PorTipo.i131_vial = [{ id: "madre1", sedeId: "central", lote: "2026-045", forma: "solucion", fechaCalibracion: new Date() }];
+    actasI131PorTipo.i131_extraccion = [extraccionFicha({ viales: [{ vialId: "madre1" }] })];
+    const user = userEvent.setup();
+    await abrirPickerYTiparFicha(user, "4521");
+    expect(await screen.findByText(/extracción de vial MADRE, lote 2026-045/)).toBeTruthy();
+  });
+
+  test("1 coincidencia, extracción de vial HIJO -- 'vial HIJO' visible ANTES de confirmar (opción A: se propone igual)", async () => {
+    actasI131PorTipo.i131_vial = [{ id: "hijo1", sedeId: "central", lote: "2026-045", forma: "solucion", madreId: "madre1", fechaCalibracion: new Date() }];
+    actasI131PorTipo.i131_extraccion = [extraccionFicha({ viales: [{ vialId: "hijo1" }] })];
+    const user = userEvent.setup();
+    await abrirPickerYTiparFicha(user, "4521");
+    expect(await screen.findByText(/extracción de vial HIJO, lote 2026-045/)).toBeTruthy();
+  });
+
+  test("1 coincidencia, vial no encontrado -- 'origen no disponible', NUNCA 'vial MADRE' por defecto", async () => {
+    actasI131PorTipo.i131_vial = [];
+    actasI131PorTipo.i131_extraccion = [extraccionFicha({ viales: [{ vialId: "vial-fantasma" }] })];
+    const user = userEvent.setup();
+    await abrirPickerYTiparFicha(user, "4521");
+    expect(await screen.findByText(/extracción de origen no disponible/)).toBeTruthy();
+    expect(screen.queryByText(/extracción de vial MADRE/)).toBeNull();
+  });
+
+  // "Combinar viales" (VialDetalle.jsx) permite mezclar madre+hijo en una
+  // misma extracción -- caso de origen mixto, sin impedirlo.
+  test("1 coincidencia, 'Combinar viales' con origen mixto (madre + hijo) -- 'vial MADRE y HIJO combinados'", async () => {
+    actasI131PorTipo.i131_vial = [
+      { id: "madre1", sedeId: "central", lote: "2026-045", forma: "solucion", fechaCalibracion: new Date() },
+      { id: "hijo1", sedeId: "central", lote: "2026-046", forma: "solucion", madreId: "madre1", fechaCalibracion: new Date() },
+    ];
+    actasI131PorTipo.i131_extraccion = [extraccionFicha({ viales: [{ vialId: "madre1" }, { vialId: "hijo1" }] })];
+    const user = userEvent.setup();
+    await abrirPickerYTiparFicha(user, "4521");
+    expect(await screen.findByText(/extracción de vial MADRE y HIJO combinados/)).toBeTruthy();
+  });
+
+  test("varias coincidencias -- el origen aparece por fila, junto a su botón Vincular", async () => {
+    actasI131PorTipo.i131_vial = [
+      { id: "madre1", sedeId: "central", lote: "2026-045", forma: "solucion", fechaCalibracion: new Date() },
+      { id: "hijo1", sedeId: "central", lote: "2026-046", forma: "solucion", madreId: "madre1", fechaCalibracion: new Date() },
+    ];
+    actasI131PorTipo.i131_extraccion = [
+      extraccionFicha({ id: "ex1", viales: [{ vialId: "madre1" }], fecha: new Date(Date.now() - 1000) }),
+      extraccionFicha({ id: "ex2", viales: [{ vialId: "hijo1" }], fecha: new Date() }),
+    ];
+    const user = userEvent.setup();
+    await abrirPickerYTiparFicha(user, "4521");
+    expect(await screen.findByText(/Hay 2 extracciones con la ficha 4521/)).toBeTruthy();
+    expect(screen.getByText("(vial MADRE)")).toBeTruthy();
+    expect(screen.getByText("(vial HIJO)")).toBeTruthy();
+  });
+});
+
 // Revisión de Pablo sobre el Commit 2a (misma fecha) -- 3 preguntas
 // puntuales antes de commitear: XOR al confirmar una propuesta cuando YA
 // había otra vía elegida (cápsula sellada / cápsula de stock / otra
