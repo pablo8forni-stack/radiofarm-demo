@@ -227,6 +227,15 @@ export function TabStockViales({ catalogo, usuario, esAdmin, onToast }) {
   const [ablativaI131, setAblativaI131] = useState([]);
   const [dosisI131, setDosisI131] = useState([]);
   const [dosisBarridoI131, setDosisBarridoI131] = useState([]);
+  // Commit 2b, Paso 2 (12/12, aprobado por Pablo) -- mismo motivo que los
+  // 3 de arriba: Captación/Centellograma/Captación y Centellograma ahora
+  // también pueden traer extraccionId (vial hijo), y "Extracciones de
+  // este vial" tiene que mostrar ese vínculo igual que ya muestra el de
+  // Libro 2. <10 actas/semana, sólo Sede Central (confirmado por Pablo) --
+  // 3 listeners más, costo insignificante.
+  const [captacionI131, setCaptacionI131] = useState([]);
+  const [centellogramaI131, setCentellogramaI131] = useState([]);
+  const [captCentellogramaI131, setCaptCentellogramaI131] = useState([]);
   const [mAnular, setMAnular] = useState(null);
   // Ver comentario largo equivalente en TabPacientes.jsx.
   const sedeEfectiva = esAdmin ? usuario.sedeAuditando : usuario.sede;
@@ -270,6 +279,9 @@ export function TabStockViales({ catalogo, usuario, esAdmin, onToast }) {
   useEffect(() => { if (sedeEfectiva) return listenActas("i131_ablativa", setAblativaI131, { sedeId: sedeEfectiva }); }, [sedeEfectiva]);
   useEffect(() => { if (sedeEfectiva) return listenActas("i131_dosis", setDosisI131, { sedeId: sedeEfectiva }); }, [sedeEfectiva]);
   useEffect(() => { if (sedeEfectiva) return listenActas("i131_dosis_barrido", setDosisBarridoI131, { sedeId: sedeEfectiva }); }, [sedeEfectiva]);
+  useEffect(() => { if (sedeEfectiva) return listenActas("i131_captacion", setCaptacionI131, { sedeId: sedeEfectiva }); }, [sedeEfectiva]);
+  useEffect(() => { if (sedeEfectiva) return listenActas("i131_centellograma", setCentellogramaI131, { sedeId: sedeEfectiva }); }, [sedeEfectiva]);
+  useEffect(() => { if (sedeEfectiva) return listenActas("i131_captacion_centellograma", setCaptCentellogramaI131, { sedeId: sedeEfectiva }); }, [sedeEfectiva]);
   useEffect(() => {
     if (!sedeEfectiva) return undefined;
     setAnulacionesCargadas(false); setAnulacionesError(false);
@@ -291,9 +303,9 @@ export function TabStockViales({ catalogo, usuario, esAdmin, onToast }) {
   // cuenta como vínculo vigente (ver mismo criterio en TabPacientes.jsx#
   // extraccionesYaVinculadasIds).
   const extraccionesVinculadas = useMemo(() => {
-    const todas = [...ablativaI131, ...dosisI131, ...dosisBarridoI131];
+    const todas = [...ablativaI131, ...dosisI131, ...dosisBarridoI131, ...captacionI131, ...centellogramaI131, ...captCentellogramaI131];
     return new Map(todas.filter((a) => a.extraccionId && !anulaciones.has(a.id)).map((a) => [a.extraccionId, a]));
-  }, [ablativaI131, dosisI131, dosisBarridoI131, anulaciones]);
+  }, [ablativaI131, dosisI131, dosisBarridoI131, captacionI131, centellogramaI131, captCentellogramaI131, anulaciones]);
 
   const vialesPropios = useMemo(() => viales.filter((v) => !sedeEfectiva || v.sedeId === sedeEfectiva), [viales, sedeEfectiva]);
 

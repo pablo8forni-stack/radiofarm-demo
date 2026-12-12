@@ -29,13 +29,13 @@ import {
   addActaI131Ablativa, addActaI131Dosis, addActaI131Barrido, addActaI131DosisBarrido,
   addActaI131Captacion, addActaI131Centellograma, addActaI131CaptacionCentellograma,
   resolverFichaIntento, obtenerUltimaFicha, listenActasMarcacionHoy, fechaFichaSiguiente, actasMarcacionPorFecha,
-  crearDosisConUsoCapsula,
+  crearDosisConUsoCapsula, crearActaI131DiagnosticoConExtraccion,
 } from "../../services/firestore/actas.js";
 import { listenMibgLotes, administrarMibgTransaction, administrarLutecioTransaction } from "../../services/firestore/mibgLotes.js";
 import { useLotesDisponibles } from "../../hooks/useLotesDisponibles.js";
 import { useActasDesdeFecha } from "../../hooks/useActasDesdeFecha.js";
 import { useAhoraAlVolverVisible } from "../../hooks/useAhoraAlVolverVisible.js";
-import { aFecha, estaDecaidaExtraccion, fechaMenosMargenDias, diasTranscurridos } from "../../helpers/decaimientoI131.js";
+import { aFecha, estaDecaidaExtraccion, fechaMenosMargenDias, diasTranscurridos, actividadTeorica } from "../../helpers/decaimientoI131.js";
 import { pareceErrorDeUnidad, fmtOficialDosUnidades } from "../../helpers/unidadesI131.js";
 import { vialMadreHijoHabilitada } from "../../helpers/flags.js";
 import { estadoCapsula, calcularCapsulaOficial, fechaCapsulaEsFutura, siguienteIntentoCapsula } from "../../helpers/capsulaI131.js";
@@ -145,6 +145,16 @@ const TIPOS_I131 = [
   { id: "centellograma", label: "Centellograma", categoria: "diagnostico", requierePermiso: true, fn: addActaI131Centellograma },
   { id: "capt_centellograma", label: "Captación y Centellograma", categoria: "diagnostico", requierePermiso: true, fn: addActaI131CaptacionCentellograma },
 ];
+
+// Commit 2b, Paso 2 (12/12, aprobado por Pablo) -- Decisión 10: estos 3,
+// y SOLO con la bandera madre/hijo prendida, exigen un vínculo único y
+// obligatorio a una extracción real de vial hijo (sin alternativas: ni
+// selector manual, ni "cápsula de stock", ni checkbox de excepción --
+// eso sigue siendo exclusivo de ablativa/dosis/dosis_barrido, sin
+// cambios). No es un campo más de TIPOS_I131 porque depende de flagOn
+// en tiempo de ejecución, no es estático -- ver requiereExtraccionEfectivo/
+// esDiagnosticoRestringidoHijo más abajo.
+const TIPOS_DIAGNOSTICO_RESTRINGIDOS_HIJO = ["captacion", "centellograma", "capt_centellograma"];
 
 // INSTRUMENTACIÓN TEMPORAL (Pablo, investigación del lector QR lento con
 // wifi sin internet en Android) -- mismo flag que QRScanner.jsx (?debugQR=1
@@ -319,6 +329,16 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
   // tipeado). Sólo lo resetea limpiarForm -- ocultar/mostrar el campo por
   // sí solo no lo toca.
   const [fechaRealAtencionTocada, setFechaRealAtencionTocada] = useState(false);
+  // horaAdministracion (Commit 2b, Paso 2, 12/12, aprobado por Pablo --
+  // decisión 4) -- distinto de fechaRealAtencion: ESE es "cuándo se
+  // atendió/cargó" (genérico, opcional, oculto por defecto); éste es
+  // específicamente "cuándo se le administró la dosis al paciente",
+  // obligatorio SOLO para Captación/Centellograma/Captación y
+  // Centellograma con la bandera prendida -- la administración es
+  // inmediata tras la extracción, pero la carga en la app puede ser
+  // posterior, y sin este dato el aviso de actividad (decisión 5) no
+  // puede corregir por decaimiento real. Coexisten, nunca se unifican.
+  const [horaAdministracion, setHoraAdministracion] = useState("");
   // Último "sugerida - 1" ya resuelto por precargarSugerenciaFicha (one-shot,
   // ver obtenerUltimaFicha) -- alimenta SÓLO el placeholder de abajo, para
   // el instante en que fichaNro está vacío. Ya no es un listener en tiempo
@@ -939,6 +959,7 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
     setExtraccionVinculada(""); setSinExtraccionVial(false); setCapsulaElegida("");
     setVerTodoElStock(false); setConfirmoSinMarcacion(false); setSinRadiofarmaco(false);
     setAtrasoDetectado(false); setModoManual(false); setFechaRealAtencion(""); setFechaRealAtencionTocada(false);
+    setHoraAdministracion("");
   }
 
   const esLutecio = isotopoId === "lu177";
@@ -1118,6 +1139,23 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
       .filter((e) => !estaDecaidaExtraccion(e, ahoraVinculaciones))
       .sort((a, b) => tsMillis(b.fecha) - tsMillis(a.fecha));
   }, [extraccionesCandidatas, ahoraVinculaciones]);
+  // esDiagnosticoRestringidoHijo (Decisión 10) -- true SOLO para los 3
+  // diagnósticos de TIPOS_DIAGNOSTICO_RESTRINGIDOS_HIJO, y SOLO con la
+  // bandera prendida (sin ella no hay concepto de vial hijo, así que
+  // nada cambia -- nunca rompe producción). requiereExtraccionEfectivo
+  // reemplaza a tipoI131Actual.requiereExtraccion crudo en los 3 puntos
+  // de gating (JSX, coincidenciasPorFicha, XOR/vínculo de guardar()).
+  const esDiagnosticoRestringidoHijo = flagOn && TIPOS_DIAGNOSTICO_RESTRINGIDOS_HIJO.includes(tipoI131Actual.id);
+  const requiereExtraccionEfectivo = tipoI131Actual.requiereExtraccion || esDiagnosticoRestringidoHijo;
+  // extraccionesCandidatasHijo -- mismo criterio EXACTO que
+  // extraccionI131EsDeVialHijo del servidor (firestore.rules, Paso 1):
+  // un solo vial, con madreId. Se apoya en origenExtraccion (definida más
+  // abajo, function declaration -- hoisted, se puede usar acá) para no
+  // duplicar ese criterio en dos lugares. Sin useMemo a propósito: depende
+  // de origenExtraccion, que no está memoizada, así que un array de
+  // dependencias real no evitaría el recálculo -- es un filter barato
+  // sobre una lista ya chica (mismo criterio que otros cálculos cercanos).
+  const extraccionesCandidatasHijo = extraccionesCandidatas.filter((e) => origenExtraccion(e) === "vial HIJO");
   // "Cápsula de stock" (Etapa B3, 29/11) -- 3ª opción XOR, detrás de
   // vialMadreHijoHabilitada(). forma 'capsula', sin anular, disponible
   // (estadoCapsula -- ningún uso activo), de ESTA sede (vialesI131 ya
@@ -1168,9 +1206,9 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
   // Pablo) -- una extracción decaída que coincide por ficha se propone
   // igual, con su propio aviso (ver JSX).
   const coincidenciasPorFicha = useMemo(() => {
-    if (!tipoI131Actual.requiereExtraccion || !fichaParaMatchExtraccion) return [];
-    return buscarExtraccionesPorFicha(extraccionesCandidatas, fichaParaMatchExtraccion);
-  }, [tipoI131Actual.requiereExtraccion, fichaParaMatchExtraccion, extraccionesCandidatas]);
+    if (!requiereExtraccionEfectivo || !fichaParaMatchExtraccion) return [];
+    return buscarExtraccionesPorFicha(esDiagnosticoRestringidoHijo ? extraccionesCandidatasHijo : extraccionesCandidatas, fichaParaMatchExtraccion);
+  }, [requiereExtraccionEfectivo, esDiagnosticoRestringidoHijo, fichaParaMatchExtraccion, extraccionesCandidatas, extraccionesCandidatasHijo]);
   // Propuesta de 1 sola coincidencia: no se muestra si ya está vinculada
   // (la técnica ya confirmó, o la eligió manualmente igual) ni si ya la
   // descartó con "No" para esta misma ficha.
@@ -1240,6 +1278,41 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
   // mano (vialesI131PorId/extraccionesI131PorId/extraccionVinculada).
   const extraccionVinculadaSeleccionada = extraccionVinculada ? extraccionesI131PorId.get(extraccionVinculada) : null;
   const extraccionVinculadaEsDeHijo = extraccionVinculadaSeleccionada ? extraccionTieneOrigenDeHijo(extraccionVinculadaSeleccionada) : false;
+
+  // horaAdministracion -- validación (decisión 4: no antes de la propia
+  // extracción, no futura) y aviso de actividad (decisión 5, umbral
+  // 15%, confirmado por Pablo) -- SOLO aplican con esDiagnosticoRestringidoHijo,
+  // sin useMemo a propósito, mismo criterio que extraccionVinculadaEsDeHijo
+  // arriba (cálculo chico, más simple que mantener deps a mano).
+  const horaAdministracionFecha = horaAdministracion ? new Date(horaAdministracion) : null;
+  const horaAdministracionAnteriorAExtraccion = !!(
+    esDiagnosticoRestringidoHijo && horaAdministracionFecha && extraccionVinculadaSeleccionada &&
+    horaAdministracionFecha < aFecha(extraccionVinculadaSeleccionada.fecha)
+  );
+  const horaAdministracionFutura = !!(esDiagnosticoRestringidoHijo && horaAdministracionFecha && horaAdministracionFecha > new Date());
+  const UMBRAL_AVISO_ACTIVIDAD_DX_PORC = 15;
+  // Actividad de la extracción decaída hasta horaAdministracion (nunca
+  // la cruda) -- diasTranscurridos/actividadTeorica de decaimientoI131.js,
+  // misma fórmula que ya usa toda la curva de decaimiento, sin
+  // matemática nueva. null si falta cualquier dato o la hora es inválida
+  // (nunca avisa con datos a medio cargar).
+  const actividadExtraccionDecaidaAHora = (
+    esDiagnosticoRestringidoHijo && extraccionVinculadaSeleccionada && horaAdministracionFecha &&
+    !horaAdministracionAnteriorAExtraccion && !horaAdministracionFutura
+  )
+    ? actividadTeorica(
+        extraccionVinculadaSeleccionada.actividadMedida ?? extraccionVinculadaSeleccionada.actividadCalculada ?? 0,
+        diasTranscurridos(extraccionVinculadaSeleccionada.fecha, horaAdministracionFecha)
+      )
+    : null;
+  // actividadAdministrada de estos 3 tipos se tipea en µCi (unidadActividad
+  // "uCi", ver guardar()) -- conversión a mCi antes de comparar contra la
+  // extracción (siempre en mCi).
+  const actividadAdministradaEnMCi = actividadAdministrada ? (parseFloat(actividadAdministrada) || 0) / 1000 : null;
+  const difActividadDxPorcentaje = (actividadExtraccionDecaidaAHora != null && actividadExtraccionDecaidaAHora > 0 && actividadAdministradaEnMCi != null)
+    ? Math.abs(actividadAdministradaEnMCi - actividadExtraccionDecaidaAHora) / actividadExtraccionDecaidaAHora * 100
+    : null;
+  const avisoDifActividadDx = difActividadDxPorcentaje != null && difActividadDxPorcentaje > UMBRAL_AVISO_ACTIVIDAD_DX_PORC;
 
   // Al tildar "cápsula sellada": respalda la extracción vinculada antes de
   // borrarla. Al destildar: la restaura SOLO si sigue disponible (nadie la
@@ -1337,7 +1410,21 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
       // Mismo freno que el disabled de Guardar más abajo, acá también por
       // si guardar() se llegara a invocar de otra forma en el futuro.
       const vinculosElegidos = [!!extraccionVinculada, !!sinExtraccionVial, !!capsulaElegida].filter(Boolean).length;
-      if (tipoI131Actual.requiereExtraccion && vinculosElegidos !== 1) return;
+      // Decisión 10 (Commit 2b, Paso 2): captación/centellograma/capt_
+      // centellograma con la bandera prendida tienen su PROPIO freno --
+      // vínculo único y obligatorio a una extracción de vial hijo, sin
+      // XOR de 3 (sin sinExtraccionVial, sin cápsula para estos 3). Los
+      // demás con requiereExtraccion (ablativa/dosis/dosis_barrido)
+      // siguen con el XOR de siempre, sin tocar.
+      if (esDiagnosticoRestringidoHijo) {
+        if (!extraccionVinculada) return;
+      } else if (tipoI131Actual.requiereExtraccion && vinculosElegidos !== 1) {
+        return;
+      }
+      // Decisión 4: horaAdministracion obligatoria y validada (no antes
+      // de la extracción, no futura) -- mismo freno que el disabled de
+      // Guardar más abajo.
+      if (esDiagnosticoRestringidoHijo && (!horaAdministracion || horaAdministracionAnteriorAExtraccion || horaAdministracionFutura)) return;
       // Cápsula elegida: D11/fecha futura ya bloqueados en pantalla, pero
       // se revalidan acá también antes de llamar al servicio (nunca
       // confiar sólo en el cliente, mismo criterio que D9/D2/D11 ya
@@ -1345,9 +1432,11 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
       // cargados, sin ninguna lectura nueva (mismo criterio offline-safe).
       const intentoCapsula = capsulaSeleccionada ? siguienteIntentoCapsula(capsulaSeleccionada.id, extraccionesI131, anulaciones) : null;
       if (capsulaSeleccionada && (bloqueoCapsula || intentoCapsula == null)) return;
-      const vinculoExtraccion = tipoI131Actual.requiereExtraccion && !capsulaSeleccionada
-        ? (sinExtraccionVial ? { sinExtraccionVial: true } : { extraccionId: extraccionVinculada })
-        : {};
+      const vinculoExtraccion = esDiagnosticoRestringidoHijo
+        ? { extraccionId: extraccionVinculada }
+        : (tipoI131Actual.requiereExtraccion && !capsulaSeleccionada
+            ? (sinExtraccionVial ? { sinExtraccionVial: true } : { extraccionId: extraccionVinculada })
+            : {});
       if (tipoI131Actual.categoria === "dosis") {
         if (!actividadAdministrada || (!capsulaSeleccionada && !lote.trim())) return;
         const datosDosis = {
@@ -1383,14 +1472,19 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
           // este archivo). Obligatorio para este tipo (ver el return de
           // arriba y el disabled de Guardar) -- nunca llega acá vacío.
           ...(tipoI131Actual.id === "dosis_barrido" ? { subtipoBarrido } : {}),
+          // horaAdministracion (Decisión 4) -- SOLO estos 3 diagnósticos
+          // restringidos a hijo, siempre presente acá (ya validada arriba).
+          ...(esDiagnosticoRestringidoHijo ? { horaAdministracion: new Date(horaAdministracion) } : {}),
         };
-        const promesa = capsulaSeleccionada
-          ? crearDosisConUsoCapsula({
-              tipoDosis: `i131_${tipoI131Actual.id}`, datosDosis,
-              capsula: { id: capsulaSeleccionada.id, actividadCalibrada: capsulaSeleccionada.actividadCalibrada, fechaCalibracion: capsulaSeleccionada.fechaCalibracion },
-              intentoNro: intentoCapsula, fechaParaOficial: fechaParaOficialCapsula,
-            })
-          : tipoI131Actual.fn(datosDosis);
+        const promesa = esDiagnosticoRestringidoHijo
+          ? crearActaI131DiagnosticoConExtraccion({ tipo: `i131_${tipoI131Actual.id}`, datosDosis, extraccionId: extraccionVinculada })
+          : capsulaSeleccionada
+            ? crearDosisConUsoCapsula({
+                tipoDosis: `i131_${tipoI131Actual.id}`, datosDosis,
+                capsula: { id: capsulaSeleccionada.id, actividadCalibrada: capsulaSeleccionada.actividadCalibrada, fechaCalibracion: capsulaSeleccionada.fechaCalibracion },
+                intentoNro: intentoCapsula, fechaParaOficial: fechaParaOficialCapsula,
+              })
+            : tipoI131Actual.fn(datosDosis);
         promesa
           .then(() => { ultimaFichaGuardadaRef.current = { sedeId, numero: parseInt(fichaNormalizada, 10) }; })
           .catch((e) => onToast(mensajeErrorGuardado(e, "No se pudo guardar el registro"), "error", 12000));
@@ -2389,7 +2483,7 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
                 patrón de transparencia que "No requiere marcación de
                 radiofármaco" más abajo (sinRadiofarmaco). Ver
                 firestore.rules#vinculoExtraccionI131Valido. */}
-            {esI131 && tipoI131Actual.requiereExtraccion && (
+            {esI131 && requiereExtraccionEfectivo && (
               <div className="sm:col-span-2 flex flex-col gap-2">
                 {/* Commit 2a "vínculo por ficha" (10/12, aprobado por
                     Pablo) -- 1 sola coincidencia: SIEMPRE pide confirmación
@@ -2436,119 +2530,160 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
                     })}
                   </div>
                 )}
-                <Sel
-                  label="Extracción relacionada" value={extraccionVinculada}
-                  // disabled SOLO con el checkbox (29/11, Etapa B3,
-                  // corrección) -- NUNCA por capsulaElegida: si ese otro
-                  // <Sel> deshabilitara ÉSTE, y éste a su vez quedara
-                  // deshabilitado por tener un valor, ninguno de los 2
-                  // podría volver a elegirse directo (callejón sin
-                  // salida, hallado escribiendo el test de XOR cruzado) --
-                  // el checkbox SÍ puede deshabilitar los 2 porque siempre
-                  // tiene su propia forma de destildarse.
-                  disabled={sinExtraccionVial}
-                  onChange={(e) => {
-                    const id = e.target.value;
-                    setExtraccionVinculada(id);
-                    // Elección manual (Commit 2a, punto 3) -- la técnica
-                    // decidió algo a propósito, ya no corresponde seguir
-                    // comparando contra una ficha de una propuesta vieja.
-                    setFichaDeVinculoPorFicha(null);
-                    if (id) { setSinExtraccionVial(false); setCapsulaElegida(""); }
-                    // D13 del picker VIEJO (3b-2b) -- ELIMINADO (Etapa B4):
-                    // extraccionesDisponibles ya no incluye ningún
-                    // usoCapsulaDe (ver el filtro de arriba), así que esta
-                    // rama nunca podía dispararse de verdad. El D13 que
-                    // sigue vivo es el de "Cápsula de stock", más abajo.
-                  }}
-                >
-                  <option value="">Seleccionar...</option>
-                  {extraccionesDisponibles.map((e) => (
-                    <option key={e.id} value={e.id}>{etiquetaExtraccion(e)}</option>
-                  ))}
-                </Sel>
-                {/* Punto 3 de la revisión de Pablo -- la ficha cambió
-                    DESPUÉS de confirmar este vínculo por ficha, y la
-                    técnica no lo tocó a mano desde entonces: puede ya no
-                    corresponder. NO se limpia solo (sería otra forma de
-                    actuar en silencio) -- sólo avisa, la técnica decide. */}
-                {vinculoPorFichaDesactualizado && (
-                  <p className="text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">La ficha cambió desde que vinculaste esta extracción por ficha -- revisá que siga correspondiendo, o elegí otra.</p>
-                )}
-                {/* Punto 1 (Commit 1, 10/12) -- mismo patrón que el aviso de
-                    MIBG (más abajo, "No hay lotes de MIBG disponibles...")
-                    para el caso vacío: hoy no había NINGÚN aviso acá, la
-                    técnica sólo veía "Seleccionar..." sin pista de qué
-                    falta. */}
-                {extraccionesDisponibles.length === 0 && (
-                  <p className="text-sm text-orange-500 -mt-2">No hay extracciones disponibles para vincular en esta sede -- cargá una en Gestión I-131 &gt; Stock de viales antes de registrar esta dosis, o tildá "{flagOn ? "Cápsula sin stock cargado (lote anterior al sistema)" : "Es una cápsula sellada (sin extracción de vial)"}" si corresponde.</p>
-                )}
-                {/* Punto 4 (Commit 1, 10/12) -- aviso NO bloqueante, nunca
-                    deshabilita Guardar ni el XOR: sólo informa. */}
-                {extraccionVinculadaEsDeHijo && (
-                  <p className="text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">Esta extracción viene de un vial HIJO -- {tipoI131Actual.label} se extrae habitualmente de un vial MADRE. Revisá que sea la extracción correcta antes de guardar.</p>
-                )}
-                {/* "Cápsula de stock" (Etapa B3, 29/11) -- 3ª opción XOR,
-                    SOLO detrás de la bandera: bandera apagada, este
-                    bloque entero no existe, idéntico a antes de esta
-                    etapa. */}
-                {flagOn && (
+                {/* Decisión 2 (Commit 2b, Paso 2): captación/centellograma/
+                    capt_centellograma NO tienen selector manual, NI
+                    checkbox de excepción/cápsula -- la ÚNICA vía es la
+                    propuesta automática por ficha de arriba. Todo este
+                    bloque (picker + checkbox + cápsula) sigue existiendo
+                    TAL CUAL para ablativa/dosis/dosis_barrido. */}
+                {!esDiagnosticoRestringidoHijo && (
                   <>
                     <Sel
-                      label="Cápsula de stock" value={capsulaElegida}
-                      disabled={sinExtraccionVial} // SOLO el checkbox -- ver comentario en "Extracción relacionada"
+                      label="Extracción relacionada" value={extraccionVinculada}
+                      // disabled SOLO con el checkbox (29/11, Etapa B3,
+                      // corrección) -- NUNCA por capsulaElegida: si ese otro
+                      // <Sel> deshabilitara ÉSTE, y éste a su vez quedara
+                      // deshabilitado por tener un valor, ninguno de los 2
+                      // podría volver a elegirse directo (callejón sin
+                      // salida, hallado escribiendo el test de XOR cruzado) --
+                      // el checkbox SÍ puede deshabilitar los 2 porque siempre
+                      // tiene su propia forma de destildarse.
+                      disabled={sinExtraccionVial}
                       onChange={(e) => {
                         const id = e.target.value;
-                        setCapsulaElegida(id);
-                        if (id) { setExtraccionVinculada(""); setSinExtraccionVial(false); }
-                        // D13 -- mismo criterio que arriba: sugiere el
-                        // oficial SOLO al elegir, SOLO si el campo está
-                        // vacío, nunca pisa lo ya tipeado.
-                        if (id && !actividadAdministrada) {
-                          const cap = capsulasDisponibles.find((v) => v.id === id);
-                          if (cap) {
-                            const oficial = calcularCapsulaOficial({ actividadEtiqueta: cap.actividadCalibrada, fechaEtiqueta: fmtFechaISO(cap.fechaCalibracion), fechaAdministracion: fechaParaOficialCapsula });
-                            if (!oficial.bloqueado) setActividadAdministrada(String(oficial.actividadOficial));
-                          }
-                        }
+                        setExtraccionVinculada(id);
+                        // Elección manual (Commit 2a, punto 3) -- la técnica
+                        // decidió algo a propósito, ya no corresponde seguir
+                        // comparando contra una ficha de una propuesta vieja.
+                        setFichaDeVinculoPorFicha(null);
+                        if (id) { setSinExtraccionVial(false); setCapsulaElegida(""); }
+                        // D13 del picker VIEJO (3b-2b) -- ELIMINADO (Etapa B4):
+                        // extraccionesDisponibles ya no incluye ningún
+                        // usoCapsulaDe (ver el filtro de arriba), así que esta
+                        // rama nunca podía dispararse de verdad. El D13 que
+                        // sigue vivo es el de "Cápsula de stock", más abajo.
                       }}
                     >
                       <option value="">Seleccionar...</option>
-                      {capsulasDisponibles.map((v) => (
-                        <option key={v.id} value={v.id}>{v.lote} · etiqueta {v.actividadCalibrada} mCi, {fmtTs(v.fechaCalibracion)}</option>
+                      {extraccionesDisponibles.map((e) => (
+                        <option key={e.id} value={e.id}>{etiquetaExtraccion(e)}</option>
                       ))}
                     </Sel>
-                    {/* Punto 1 (Commit 1, 10/12) -- mismo patrón que el de
-                        "Extracción relacionada" arriba, mismo motivo. */}
-                    {capsulasDisponibles.length === 0 && (
-                      <p className="text-sm text-orange-500 -mt-2">No hay cápsulas disponibles en esta sede -- cargá un stock madre de forma Cápsula en Gestión I-131 &gt; Stock de viales, o usá "Extracción relacionada" si corresponde.</p>
+                    {/* Punto 3 de la revisión de Pablo -- la ficha cambió
+                        DESPUÉS de confirmar este vínculo por ficha, y la
+                        técnica no lo tocó a mano desde entonces: puede ya no
+                        corresponder. NO se limpia solo (sería otra forma de
+                        actuar en silencio) -- sólo avisa, la técnica decide. */}
+                    {vinculoPorFichaDesactualizado && (
+                      <p className="text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">La ficha cambió desde que vinculaste esta extracción por ficha -- revisá que siga correspondiendo, o elegí otra.</p>
                     )}
-                    {capsulaSeleccionada && !bloqueoCapsula && oficialCapsula && (
-                      <div className="text-sm text-blue-700 bg-blue-50 border border-blue-100 rounded-lg px-3 py-2">
-                        Valor oficial: <span className="font-bold">{fmtOficialDosUnidades(oficialCapsula.actividadOficial)}</span> ({oficialCapsula.diasDiferencia} día{oficialCapsula.diasDiferencia !== 1 ? "s" : ""} de diferencia con la etiqueta{oficialCapsula.corregida ? " -- ±1 día de ambigüedad implica hasta ~8,3% de error relativo" : ""}).
-                      </div>
+                    {/* Punto 1 (Commit 1, 10/12) -- mismo patrón que el aviso de
+                        MIBG (más abajo, "No hay lotes de MIBG disponibles...")
+                        para el caso vacío: hoy no había NINGÚN aviso acá, la
+                        técnica sólo veía "Seleccionar..." sin pista de qué
+                        falta. */}
+                    {extraccionesDisponibles.length === 0 && (
+                      <p className="text-sm text-orange-500 -mt-2">No hay extracciones disponibles para vincular en esta sede -- cargá una en Gestión I-131 &gt; Stock de viales antes de registrar esta dosis, o tildá "{flagOn ? "Cápsula sin stock cargado (lote anterior al sistema)" : "Es una cápsula sellada (sin extracción de vial)"}" si corresponde.</p>
                     )}
-                    {capsulaSeleccionada && bloqueoCapsula && (
-                      <div className="text-sm text-red-600 font-semibold bg-red-50 border border-red-200 rounded-lg px-3 py-2">{bloqueoCapsula}</div>
+                    {/* Punto 4 (Commit 1, 10/12) -- aviso NO bloqueante, nunca
+                        deshabilita Guardar ni el XOR: sólo informa. */}
+                    {extraccionVinculadaEsDeHijo && (
+                      <p className="text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">Esta extracción viene de un vial HIJO -- {tipoI131Actual.label} se extrae habitualmente de un vial MADRE. Revisá que sea la extracción correcta antes de guardar.</p>
                     )}
-                    {capsulaSeleccionada && !bloqueoCapsula && oficialCapsula && actividadAdministrada && Math.abs((parseFloat(actividadAdministrada) || 0) - oficialCapsula.actividadOficial) > oficialCapsula.actividadOficial * 0.15 && (
-                      <div className="text-sm text-amber-700 font-semibold bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
-                        La actividad administrada difiere del valor oficial de la cápsula en más de un 15% ({fmtOficialDosUnidades(parseFloat(actividadAdministrada) || 0)} administrado vs. {fmtOficialDosUnidades(oficialCapsula.actividadOficial)} oficial). Se guarda igual, sin ocultar la diferencia.
-                        {pareceErrorDeUnidad(parseFloat(actividadAdministrada) || 0, oficialCapsula.actividadOficial) && (
-                          <div className="mt-1">Parece un error de unidad: revisá si el valor está en µCi o mCi.</div>
+                    {/* "Cápsula de stock" (Etapa B3, 29/11) -- 3ª opción XOR,
+                        SOLO detrás de la bandera: bandera apagada, este
+                        bloque entero no existe, idéntico a antes de esta
+                        etapa. */}
+                    {flagOn && (
+                      <>
+                        <Sel
+                          label="Cápsula de stock" value={capsulaElegida}
+                          disabled={sinExtraccionVial} // SOLO el checkbox -- ver comentario en "Extracción relacionada"
+                          onChange={(e) => {
+                            const id = e.target.value;
+                            setCapsulaElegida(id);
+                            if (id) { setExtraccionVinculada(""); setSinExtraccionVial(false); }
+                            // D13 -- mismo criterio que arriba: sugiere el
+                            // oficial SOLO al elegir, SOLO si el campo está
+                            // vacío, nunca pisa lo ya tipeado.
+                            if (id && !actividadAdministrada) {
+                              const cap = capsulasDisponibles.find((v) => v.id === id);
+                              if (cap) {
+                                const oficial = calcularCapsulaOficial({ actividadEtiqueta: cap.actividadCalibrada, fechaEtiqueta: fmtFechaISO(cap.fechaCalibracion), fechaAdministracion: fechaParaOficialCapsula });
+                                if (!oficial.bloqueado) setActividadAdministrada(String(oficial.actividadOficial));
+                              }
+                            }
+                          }}
+                        >
+                          <option value="">Seleccionar...</option>
+                          {capsulasDisponibles.map((v) => (
+                            <option key={v.id} value={v.id}>{v.lote} · etiqueta {v.actividadCalibrada} mCi, {fmtTs(v.fechaCalibracion)}</option>
+                          ))}
+                        </Sel>
+                        {/* Punto 1 (Commit 1, 10/12) -- mismo patrón que el de
+                            "Extracción relacionada" arriba, mismo motivo. */}
+                        {capsulasDisponibles.length === 0 && (
+                          <p className="text-sm text-orange-500 -mt-2">No hay cápsulas disponibles en esta sede -- cargá un stock madre de forma Cápsula en Gestión I-131 &gt; Stock de viales, o usá "Extracción relacionada" si corresponde.</p>
                         )}
+                        {capsulaSeleccionada && !bloqueoCapsula && oficialCapsula && (
+                          <div className="text-sm text-blue-700 bg-blue-50 border border-blue-100 rounded-lg px-3 py-2">
+                            Valor oficial: <span className="font-bold">{fmtOficialDosUnidades(oficialCapsula.actividadOficial)}</span> ({oficialCapsula.diasDiferencia} día{oficialCapsula.diasDiferencia !== 1 ? "s" : ""} de diferencia con la etiqueta{oficialCapsula.corregida ? " -- ±1 día de ambigüedad implica hasta ~8,3% de error relativo" : ""}).
+                          </div>
+                        )}
+                        {capsulaSeleccionada && bloqueoCapsula && (
+                          <div className="text-sm text-red-600 font-semibold bg-red-50 border border-red-200 rounded-lg px-3 py-2">{bloqueoCapsula}</div>
+                        )}
+                        {capsulaSeleccionada && !bloqueoCapsula && oficialCapsula && actividadAdministrada && Math.abs((parseFloat(actividadAdministrada) || 0) - oficialCapsula.actividadOficial) > oficialCapsula.actividadOficial * 0.15 && (
+                          <div className="text-sm text-amber-700 font-semibold bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                            La actividad administrada difiere del valor oficial de la cápsula en más de un 15% ({fmtOficialDosUnidades(parseFloat(actividadAdministrada) || 0)} administrado vs. {fmtOficialDosUnidades(oficialCapsula.actividadOficial)} oficial). Se guarda igual, sin ocultar la diferencia.
+                            {pareceErrorDeUnidad(parseFloat(actividadAdministrada) || 0, oficialCapsula.actividadOficial) && (
+                              <div className="mt-1">Parece un error de unidad: revisá si el valor está en µCi o mCi.</div>
+                            )}
+                          </div>
+                        )}
+                      </>
+                    )}
+                    <CasilleroExcepcion
+                      className="mt-1 pt-3 border-t border-gray-200"
+                      inputClassName="w-4 h-4 accent-blue-600 mt-0.5"
+                      textClassName="text-base text-gray-700"
+                      checked={sinExtraccionVial} onChange={toggleSinExtraccionVial}
+                      etiqueta={flagOn ? "Cápsula sin stock cargado (lote anterior al sistema)" : "Es una cápsula sellada (sin extracción de vial)"}
+                      mensajeActivo="Se guardará como cápsula sellada, sin extracción de vial."
+                    />
+                  </>
+                )}
+                {/* Decisión 10/2 (Commit 2b, Paso 2): sin coincidencia por
+                    ficha, Guardar queda bloqueado -- mensaje exacto
+                    acordado. Con coincidencia confirmada (extraccionVinculada
+                    ya seteada por vincularPropuestaFicha), se pide la hora
+                    real de administración (Decisión 4) y se muestra el
+                    aviso de actividad (Decisión 5, 15%) si corresponde. */}
+                {esDiagnosticoRestringidoHijo && !extraccionVinculada && coincidenciasPorFicha.length === 0 && (
+                  <p className="text-sm text-red-600 font-semibold bg-red-50 border border-red-200 rounded-lg px-3 py-2">Primero se debe registrar la extracción del vial hijo con ese N° de ficha.</p>
+                )}
+                {esDiagnosticoRestringidoHijo && extraccionVinculada && (
+                  <>
+                    <Input
+                      label="Hora real de administración" type="datetime-local"
+                      value={horaAdministracion} onChange={(e) => setHoraAdministracion(e.target.value)}
+                    />
+                    {!horaAdministracion && (
+                      <p className="text-xs text-red-600 -mt-1">Obligatoria para este tipo de registro.</p>
+                    )}
+                    {horaAdministracionAnteriorAExtraccion && (
+                      <p className="text-sm text-red-600 -mt-1">No puede ser anterior a la extracción vinculada ({fmtTs(extraccionVinculadaSeleccionada.fecha)}).</p>
+                    )}
+                    {horaAdministracionFutura && (
+                      <p className="text-sm text-red-600 -mt-1">No puede ser futura.</p>
+                    )}
+                    {avisoDifActividadDx && (
+                      <div className="text-sm text-amber-700 font-semibold bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                        La actividad administrada difiere de la actividad de la extracción (decaída a la hora de administración) en más de un {UMBRAL_AVISO_ACTIVIDAD_DX_PORC}% ({fmtOficialDosUnidades(actividadAdministradaEnMCi)} administrado vs. {fmtOficialDosUnidades(actividadExtraccionDecaidaAHora)} esperado). Se guarda igual, sin ocultar la diferencia.
                       </div>
                     )}
                   </>
                 )}
-                <CasilleroExcepcion
-                  className="mt-1 pt-3 border-t border-gray-200"
-                  inputClassName="w-4 h-4 accent-blue-600 mt-0.5"
-                  textClassName="text-base text-gray-700"
-                  checked={sinExtraccionVial} onChange={toggleSinExtraccionVial}
-                  etiqueta={flagOn ? "Cápsula sin stock cargado (lote anterior al sistema)" : "Es una cápsula sellada (sin extracción de vial)"}
-                  mensajeActivo="Se guardará como cápsula sellada, sin extracción de vial."
-                />
               </div>
             )}
             {esI131 && tipoI131Actual.categoria === "mibg" && (
@@ -2733,8 +2868,14 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
                    // dosis_barrido, mismo freno que el return de guardar().
                    (tipoI131Actual.id === "dosis_barrido" && !subtipoBarrido) ||
                    (tipoI131Actual.categoria === "mibg" && (mibg.cargando || !mibgLoteSeleccionado)) ||
-                   // XOR de 3 (Etapa B3): exactamente una de las 3 opciones.
-                   (tipoI131Actual.requiereExtraccion && [!!extraccionVinculada, !!sinExtraccionVial, !!capsulaElegida].filter(Boolean).length !== 1) ||
+                   // Decisión 10 (Commit 2b, Paso 2): vínculo único
+                   // obligatorio para captación/centellograma/capt_
+                   // centellograma con la bandera -- nunca el XOR de 3 de
+                   // ablativa/dosis/dosis_barrido, que sigue igual.
+                   (esDiagnosticoRestringidoHijo
+                     ? (!extraccionVinculada || !horaAdministracion || horaAdministracionAnteriorAExtraccion || horaAdministracionFutura)
+                     // XOR de 3 (Etapa B3): exactamente una de las 3 opciones.
+                     : (tipoI131Actual.requiereExtraccion && [!!extraccionVinculada, !!sinExtraccionVial, !!capsulaElegida].filter(Boolean).length !== 1)) ||
                    // Cápsula elegida -- D11/fecha futura bloquean, y los 5
                    // intentos agotados (o un uso activo sin anular, caso
                    // defensivo) tampoco dejan guardar.

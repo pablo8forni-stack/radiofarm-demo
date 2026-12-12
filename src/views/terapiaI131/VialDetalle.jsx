@@ -224,6 +224,22 @@ export function VialDetalle({ vial, estaDecaido, anulacionVial, todosLosViales, 
   // TabPacientes.jsx.
   const fichaNormalizada = pacienteFicha.trim() ? normalizarFicha(pacienteFicha) : null;
   const fichaFormatoInvalido = pacienteFicha.trim() !== "" && fichaNormalizada == null;
+  // Decisión 9 (Commit 2b, Paso 2, 12/12, aprobado por Pablo) -- pendiente
+  // desde el Commit 2a: extraer de un vial HIJO exige ficha (ya no es
+  // opcional); extraer de un MADRE sigue exactamente igual que siempre.
+  // Mismo criterio que extraccionesPacienteActivasDelHijo arriba
+  // (flagOn && vial.madreId) -- sin la bandera no hay concepto de hijo,
+  // así que nada cambia.
+  const fichaObligatoria = flagOn && !!vial.madreId;
+  const fichaFaltante = fichaObligatoria && !pacienteFicha.trim();
+  // Aviso NO bloqueante (decisión 9): otra extracción ACTIVA de este mismo
+  // hijo ya usó esta misma ficha -- probablemente un duplicado de carga,
+  // pero no se bloquea (puede ser un caso real, p. ej. corregir algo que
+  // todavía no se anuló). extraccionesPacienteActivasDelHijo ya excluye
+  // anuladas y la propia preparación del hijo (sin tocar, ver arriba).
+  const fichaYaUsadaEnHijo = fichaObligatoria && fichaNormalizada
+    ? extraccionesPacienteActivasDelHijo.some((e) => e.pacienteFicha === fichaNormalizada)
+    : false;
 
   function agregarLinea() {
     setLineas((ls) => [...ls, LINEA_VACIA()]);
@@ -267,7 +283,7 @@ export function VialDetalle({ vial, estaDecaido, anulacionVial, todosLosViales, 
 
   async function guardarExtraccion() {
     const validas = previaLineas.filter((l) => l.valido);
-    if (!validas.length || !actividadMedida || fichaFormatoInvalido) return;
+    if (!validas.length || !actividadMedida || fichaFormatoInvalido || fichaFaltante) return;
     setGuardando(true);
     try {
       await addActaI131Extraccion({
@@ -650,9 +666,15 @@ export function VialDetalle({ vial, estaDecaido, anulacionVial, todosLosViales, 
               )}
             </div>
             <div>
-              <Input label="N° de Ficha (opcional)" value={pacienteFicha} onChange={(e) => setPacienteFicha(e.target.value)} placeholder="4521" />
+              <Input label={fichaObligatoria ? "N° de Ficha" : "N° de Ficha (opcional)"} value={pacienteFicha} onChange={(e) => setPacienteFicha(e.target.value)} placeholder="4521" />
               {fichaFormatoInvalido && (
                 <div className="text-xs text-red-600 mt-1">El N° de Ficha debe ser sólo números.</div>
+              )}
+              {fichaFaltante && (
+                <div className="text-xs text-red-600 mt-1">Obligatorio para extracciones de este stock hijo.</div>
+              )}
+              {fichaYaUsadaEnHijo && (
+                <div className="text-xs text-amber-700 mt-1">Ya hay otra extracción activa de este stock hijo con la ficha {fichaNormalizada} -- revisá que no sea una carga duplicada.</div>
               )}
             </div>
           </div>
@@ -668,7 +690,7 @@ export function VialDetalle({ vial, estaDecaido, anulacionVial, todosLosViales, 
 
           <div className="flex gap-2 justify-end">
             <Btn variant="outline" onClick={() => { setMostrarForm(false); limpiarForm(); }} disabled={guardando}>Cancelar</Btn>
-            <Btn onClick={guardarExtraccion} disabled={guardando || !hayLineaValida || hayLineaIncompleta || !actividadMedida || fichaFormatoInvalido}>
+            <Btn onClick={guardarExtraccion} disabled={guardando || !hayLineaValida || hayLineaIncompleta || !actividadMedida || fichaFormatoInvalido || fichaFaltante}>
               {guardando ? "Guardando..." : "Guardar extracción"}
             </Btn>
           </div>

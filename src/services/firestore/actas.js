@@ -553,6 +553,47 @@ export async function crearDosisConUsoCapsula({ tipoDosis, datosDosis, capsula, 
   return batch.commit().then(() => ({ dosisId: dosisRef.id, usoId: usoRef.id }));
 }
 
+// Commit 2b, Paso 2 (12/12, aprobado por Pablo) -- Captación/Centellograma/
+// Captación y Centellograma, con extraccionId de una extracción de vial
+// hijo (guardián usosDx, Paso 1 de firestore.rules). A diferencia de
+// capsula_<vialId>_<n> (el marcador ES la propia acta de uso, ya vive en
+// `actas`, por eso siguienteIntentoCapsula lo resuelve puro sobre datos
+// YA cargados por un listener existente) uso_dx_<extraccionId>_<n> vive
+// en una colección aparte (usosDx) que ningún listener de TabPacientes.jsx
+// trae hoy. En vez de agregar un listener nuevo sólo para esto, se
+// resuelve el intento con una transacción de lectura puntual -- mismo
+// patrón que el camino egresoMovimientoId de addActaMarcacion (arriba):
+// hasta 5 lecturas puntuales en el peor caso, insignificante con el
+// volumen real (<10 actas/semana, sólo Sede Central). La transacción
+// escribe acta + guardián + marcador de ficha usada, los 3 atómicos.
+const usosDxCol = collection(db, "usosDx");
+const usoDxRef = (extraccionId, n) => doc(usosDxCol, `uso_dx_${extraccionId}_${n}`);
+const anulaUsoDxRef = (extraccionId, n) => doc(actasCol, `anula_uso_dx_${extraccionId}_${n}`);
+const CAP_INTENTOS_USO_DX = 5;
+
+export async function crearActaI131DiagnosticoConExtraccion({ tipo, datosDosis, extraccionId }) {
+  return conMensajeDeContingencia(() =>
+    runTransaction(db, async (tx) => {
+      let intentoNro = null;
+      for (let n = 1; n <= CAP_INTENTOS_USO_DX; n++) {
+        const usoSnap = await tx.get(usoDxRef(extraccionId, n));
+        if (!usoSnap.exists()) { intentoNro = n; break; }
+        const anulaSnap = await tx.get(anulaUsoDxRef(extraccionId, n));
+        if (!anulaSnap.exists()) throw new Error("Esta extracción ya fue usada en otro estudio diagnóstico.");
+      }
+      if (intentoNro == null) throw new Error("Esta extracción ya tuvo demasiados usos diagnósticos -- contactá soporte.");
+      const actaRef = doc(actasCol);
+      tx.set(actaRef, { ...datosDosis, extraccionId, usoDxIntentoNro: String(intentoNro), tipo, fecha: serverTimestamp() });
+      tx.set(usoDxRef(extraccionId, intentoNro), {
+        extraccionId, intentoNro: String(intentoNro), sedeId: datosDosis.sedeId,
+        usuarioEmail: datosDosis.usuarioEmail, fecha: serverTimestamp(),
+      });
+      tx.set(fichaUsadaRef(datosDosis.sedeId, datosDosis.pacienteFicha, datosDosis.fichaIntentoNro), datosFichaUsada(datosDosis, tipo, actaRef.id));
+      return actaRef.id;
+    })
+  );
+}
+
 // Resultado de %Captación (espacio de cálculo, Parte B) -- vinculado por
 // dosisActaId al registro original de Captación/Centellograma/Captación y
 // Centellograma (mismo patrón que dosisActaId ya usa para vincular un

@@ -7,9 +7,9 @@
 // acuerdo, no sólo que la regla acepta/rechaza un payload hecho a mano.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { doc, getDoc, setDoc } from "firebase/firestore";
+import { doc, getDoc, setDoc, addDoc, collection, serverTimestamp } from "firebase/firestore";
 import { PERSONAS, SEDE_A, db, loguearComo, prepararFixturesGlobales, cerrarConexiones, fichaDePrueba } from "./fixtures.mjs";
-import { altaStockMadre, prepararHijo, anularActaTransaction, addActaI131Extraccion, crearDosisConUsoCapsula } from "../../src/services/firestore/actas.js";
+import { altaStockMadre, prepararHijo, anularActaTransaction, addActaI131Extraccion, crearDosisConUsoCapsula, crearActaI131DiagnosticoConExtraccion, fichaUsadaRef } from "../../src/services/firestore/actas.js";
 import { construirPayloadMadreSolucion, construirPayloadMadreCapsula, construirPayloadHijo } from "../../src/helpers/vialMadreHijoI131.js";
 import { setSedeAuditando } from "../../src/services/auth.js";
 import { calcularDesglosePorVial } from "../../src/helpers/decaimientoI131.js";
@@ -580,4 +580,85 @@ test("flujo completo: anular dosis -> anular uso -> anular stock cápsula -- las
 
   await anularActaTransaction({ id: capsulaId, sedeId: SEDE_A, tipo: "i131_vial" }, "Corrección de prueba", PERSONAS.admin);
   assert.ok((await getDoc(doc(db, "actas", `anula_${capsulaId}`))).exists());
+});
+
+// Commit 2b, Paso 2 (12/12, aprobado por Pablo) -- crearActaI131Diagnostico
+// ConExtraccion (actas.js) ejercitado con el código REAL contra las
+// reglas REALES (Paso 1, ya commiteadas). Mismo nivel que los tests de
+// crearDosisConUsoCapsula de arriba: no simulado a mano con writeBatch/
+// addDoc crudo (eso ya está cubierto en reglas.test.mjs, que prueba la
+// REGLA en sí) -- esto confirma que el SERVICIO de cliente y la regla
+// están de acuerdo.
+//
+// extraccionDesdeHijo: addActaI131Extraccion (arriba) no devuelve el id
+// del doc creado (batch.commit() resuelve a undefined, mismo límite que
+// addActaI131Vial, ver su comentario) -- así que para tener el
+// extraccionId necesario acá se escribe el mismo payload con addDoc
+// crudo, controlando el id. No es un atajo que debilite el test: la
+// escritura pasa por las MISMAS reglas igual (extraccionI131Valida), y
+// lo que este archivo ejercita de verdad es crearActaI131Diagnostico
+// ConExtraccion, no addActaI131Extraccion (ya cubierto arriba).
+async function extraccionDesdeHijo(hijoId, overrides = {}) {
+  const ref = await addDoc(collection(db, "actas"), {
+    tipo: "i131_extraccion", fecha: serverTimestamp(), sedeId: SEDE_A,
+    viales: [{ vialId: hijoId, mlExtraidos: 0.1 }],
+    actividadCalculada: 10, actividadMedida: 9.8,
+    usuarioEmail: PERSONAS.admin.email,
+    ...overrides,
+  });
+  return ref.id;
+}
+function datosDiagnosticoBase(overrides = {}) {
+  return {
+    sedeId: SEDE_A, usuarioEmail: PERSONAS.admin.email,
+    pacienteFicha: fichaDePrueba(), fichaIntentoNro: "1",
+    pacienteNombre: "Paciente Dx", pacienteDni: "1",
+    actividadAdministrada: 50, unidadActividad: "uCi",
+    horaAdministracion: new Date(),
+    ...overrides,
+  };
+}
+
+test("crearActaI131DiagnosticoConExtraccion (servicio real): creación normal -- acta, guardián usosDx y marcador de ficha quedan los 3 escritos", async () => {
+  await loguearComo(PERSONAS.admin);
+  await setSedeAuditando(PERSONAS.admin.email, SEDE_A);
+  const madreId = await altaStockMadre(datosMadreSolucion());
+  const { hijo, preparacion } = datosHijo(madreId);
+  const { hijoId } = await prepararHijo({ hijo, preparacion });
+  const extraccionId = await extraccionDesdeHijo(hijoId);
+
+  const datosDosis = datosDiagnosticoBase();
+  const actaId = await crearActaI131DiagnosticoConExtraccion({ tipo: "i131_captacion", datosDosis, extraccionId });
+
+  const actaSnap = await getDoc(doc(db, "actas", actaId));
+  assert.ok(actaSnap.exists());
+  assert.equal(actaSnap.data().extraccionId, extraccionId);
+  assert.equal(actaSnap.data().usoDxIntentoNro, "1");
+  assert.equal(actaSnap.data().tipo, "i131_captacion");
+
+  const usoSnap = await getDoc(doc(db, "usosDx", `uso_dx_${extraccionId}_1`));
+  assert.ok(usoSnap.exists());
+  assert.equal(usoSnap.data().extraccionId, extraccionId);
+
+  const fichaSnap = await getDoc(fichaUsadaRef(SEDE_A, datosDosis.pacienteFicha, "1"));
+  assert.ok(fichaSnap.exists());
+  assert.equal(fichaSnap.data().actaId, actaId);
+});
+
+test("crearActaI131DiagnosticoConExtraccion: segundo intento sobre la MISMA extracción sin anular el primero -- RECHAZADO por el servicio mismo", async () => {
+  await loguearComo(PERSONAS.admin);
+  await setSedeAuditando(PERSONAS.admin.email, SEDE_A);
+  const madreId = await altaStockMadre(datosMadreSolucion());
+  const { hijo, preparacion } = datosHijo(madreId);
+  const { hijoId } = await prepararHijo({ hijo, preparacion });
+  const extraccionId = await extraccionDesdeHijo(hijoId);
+
+  await crearActaI131DiagnosticoConExtraccion({ tipo: "i131_captacion", datosDosis: datosDiagnosticoBase(), extraccionId });
+
+  await assert.rejects(
+    () => crearActaI131DiagnosticoConExtraccion({
+      tipo: "i131_centellograma", datosDosis: datosDiagnosticoBase({ pacienteFicha: fichaDePrueba() }), extraccionId,
+    }),
+    /ya fue usada en otro estudio diagnóstico/i
+  );
 });
