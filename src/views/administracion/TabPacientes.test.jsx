@@ -162,6 +162,7 @@ vi.mock("../../services/firestore/actas.js", () => ({
   addActaI131Captacion: vi.fn(async () => {}),
   addActaI131Centellograma: vi.fn(async () => {}),
   addActaI131CaptacionCentellograma: vi.fn(async () => {}),
+  crearActaI131DiagnosticoConExtraccion: vi.fn(async () => "acta-diagnostico-nueva-id"),
   crearDosisConUsoCapsula: vi.fn(async () => ({ dosisId: "dosis-nueva-id", usoId: "uso-nueva-id" })),
 }));
 
@@ -3554,6 +3555,60 @@ describe("TabPacientes -- origen visible en la propuesta de vínculo por ficha (
     expect(await screen.findByText(/Hay 2 extracciones con la ficha 4521/)).toBeTruthy();
     expect(screen.getByText("(vial MADRE)")).toBeTruthy();
     expect(screen.getByText("(vial HIJO)")).toBeTruthy();
+  });
+});
+
+// Bug real (Pablo, 15/12, reportado en staging con Claudia Vegas): el id
+// corto interno de "Captación y Centellograma" en TIPOS_I131 es
+// "capt_centellograma" (abreviado, histórico) -- con vínculo a extracción
+// de vial hijo, guardar() armaba el tipo de acta como
+// `i131_${tipoI131Actual.id}` = "i131_capt_centellograma", un string que
+// firestore.rules nunca reconoce (sólo "i131_captacion_centellograma",
+// completo -- el mismo que usa addActaI131CaptacionCentellograma en el
+// camino SIN vial hijo). El guardado se rechazaba SIEMPRE, para cualquier
+// rol -- confirmado contra el emulador real y corregido en
+// TabPacientes.jsx:1513 (traduce el id corto al string completo SOLO en
+// ese punto, sin tocar TIPOS_I131 ni los demás tipos). Este test cubre
+// exactamente el camino que rompía, para que no se rompa de nuevo en
+// silencio: Captación y Centellograma + vial hijo, hasta el Guardar real.
+describe("TabPacientes -- 'Captación y Centellograma' + vial hijo: tipo de acta correcto (bug real, 15/12)", () => {
+  afterEach(() => {
+    actasI131PorTipo = {};
+    actasI131Callbacks = {};
+    anulacionesParaTest = [];
+    FLAG_MADRE_HIJO = false;
+  });
+
+  test("al guardar vinculado a una extracción de vial hijo, crearActaI131DiagnosticoConExtraccion recibe tipo 'i131_captacion_centellograma' (string COMPLETO, nunca 'i131_capt_centellograma')", async () => {
+    FLAG_MADRE_HIJO = true;
+    actasI131PorTipo.i131_vial = [{ id: "hijo1", sedeId: "central", lote: "HIJO-1", forma: "solucion", madreId: "madre1", fechaCalibracion: new Date() }];
+    actasI131PorTipo.i131_extraccion = [{ id: "ex1", tipo: "i131_extraccion", fecha: new Date(), actividadMedida: 50, actividadCalculada: 50, viales: [{ vialId: "hijo1" }], pacienteFicha: "700010" }];
+    const actasMod = await import("../../services/firestore/actas.js");
+    const user = userEvent.setup();
+    render(<TabPacientes catalogo={catalogo} usuario={usuarioConAccesoI131} esAdmin={false} onToast={vi.fn()} nav={null} />);
+    await user.click(await screen.findByText("+ Manual"));
+    const fichaInput = labelInput("N° de Ficha");
+    await user.type(fichaInput, "700010");
+    fichaInput.blur();
+    await screen.findByText("Verificando N° de Ficha...");
+    await act(async () => {
+      resolverFichaIntentoDeferido.resolver({ intento: "1" });
+      await resolverFichaIntentoDeferido.promesa;
+    });
+    await user.type(labelInput("Apellido y nombre"), "perez combinado");
+    await user.type(labelInput("DNI"), "30111299");
+    await user.click(screen.getByText("¿Es un caso distinto a Tc-99m?"));
+    await user.selectOptions(labelInput("Isótopo"), "i131");
+    await user.selectOptions(labelInput("Tipo de registro"), "capt_centellograma");
+
+    await user.click(await screen.findByText("Vincular"));
+    const actividadInput = labelInput("Actividad administrada (µCi)");
+    if (!actividadInput.value) await user.type(actividadInput, "10");
+
+    await user.click(screen.getByRole("button", { name: "Guardar registro" }));
+    await vi.waitFor(() => expect(actasMod.crearActaI131DiagnosticoConExtraccion).toHaveBeenCalledTimes(1));
+    expect(actasMod.crearActaI131DiagnosticoConExtraccion.mock.calls[0][0].tipo).toBe("i131_captacion_centellograma");
+    expect(actasMod.crearActaI131DiagnosticoConExtraccion.mock.calls[0][0].extraccionId).toBe("ex1");
   });
 });
 

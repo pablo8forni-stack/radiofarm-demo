@@ -1509,8 +1509,21 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
           // arriba y el disabled de Guardar) -- nunca llega acá vacío.
           ...(tipoI131Actual.id === "dosis_barrido" ? { subtipoBarrido } : {}),
         };
+        // Bug real (Pablo, 15/12): tipoI131Actual.id de "Captación y
+        // Centellograma" es "capt_centellograma" (abreviado, histórico) --
+        // tiposActa()/esTipoDiagnosticoI131() en firestore.rules sólo
+        // reconocen el string COMPLETO "i131_captacion_centellograma"
+        // (igual que addActaI131CaptacionCentellograma en actas.js, el
+        // camino SIN vial hijo, que lo tiene hardcodeado bien). Con
+        // esDiagnosticoRestringidoHijo esta línea armaba el tipo CRUDO
+        // desde tipoI131Actual.id -- "i131_capt_centellograma" nunca
+        // coincide con ningún tipo válido, así que el guardado se
+        // rechazaba SIEMPRE (cualquier rol) apenas había vínculo a vial
+        // hijo. Se traduce acá, sin tocar el id corto en TIPOS_I131 (lo
+        // usan 12 lugares más, todos funcionando bien hoy).
+        const tipoActaI131DiagnosticoHijo = tipoI131Actual.id === "capt_centellograma" ? "captacion_centellograma" : tipoI131Actual.id;
         const promesa = esDiagnosticoRestringidoHijo
-          ? crearActaI131DiagnosticoConExtraccion({ tipo: `i131_${tipoI131Actual.id}`, datosDosis, extraccionId: extraccionVinculada })
+          ? crearActaI131DiagnosticoConExtraccion({ tipo: `i131_${tipoActaI131DiagnosticoHijo}`, datosDosis, extraccionId: extraccionVinculada })
           : capsulaSeleccionada
             ? crearDosisConUsoCapsula({
                 tipoDosis: `i131_${tipoI131Actual.id}`, datosDosis,
