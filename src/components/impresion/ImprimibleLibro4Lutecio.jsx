@@ -3,6 +3,7 @@ import { BloqueFirma } from "./BloqueFirma.jsx";
 import { claseFilaAnulada, claseCampoAnulado, LeyendaAnulado } from "./marcadoAnulada.jsx";
 import { fmtFechaHora, textoConformidad } from "./actasFormatoImpresion.js";
 import { estadoMibgLote } from "../../helpers/mibgLote.js";
+import { etiquetaMoleculaLutecioDeLote } from "../../constants/moleculaLutecio.js";
 
 // Una fila por lote de Lutecio-177 LLEGADO dentro del mes elegido (filtro
 // por fecha de llegada, ver lotesDelMes en helpers/mibgLote.js). Un lote
@@ -31,6 +32,7 @@ export function ImprimibleLibro4Lutecio({ lotes, anulaciones, usoPorLoteId, sede
           <tr className="border-b-2 border-black text-left">
             <th className="py-1 pr-1">Fecha llegada</th>
             <th className="py-1 pr-1">Lote</th>
+            <th className="py-1 pr-1">Molécula</th>
             <th className="py-1 pr-1">Proveedor</th>
             <th className="py-1 pr-1">Act. calibrada</th>
             <th className="py-1 pr-1">Volumen</th>
@@ -53,6 +55,7 @@ export function ImprimibleLibro4Lutecio({ lotes, anulaciones, usoPorLoteId, sede
               <tr key={l.id} className={`border-b border-gray-300 align-top ${claseFilaAnulada(loteAnulado)}`}>
                 <td className={`py-1 pr-1 ${campo}`}>{fecha}</td>
                 <td className={`py-1 pr-1 ${campo}`}>{l.numeroLote}</td>
+                <td className={`py-1 pr-1 ${campo}`}>{etiquetaMoleculaLutecioDeLote(l)}</td>
                 <td className={`py-1 pr-1 ${campo}`}>{l.proveedor}</td>
                 <td className={`py-1 pr-1 ${campo}`}>{l.actividadCalibrada} mCi</td>
                 <td className={`py-1 pr-1 ${campo}`}>{l.volumen} mL</td>

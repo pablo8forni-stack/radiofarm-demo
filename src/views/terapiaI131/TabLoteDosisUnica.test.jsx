@@ -1,8 +1,10 @@
-// N° de vial (4/11): obligatorio en el FORMULARIO para Lutecio-177 (distingue
-// viales de un mismo lote de producción, ver mibgLote.js#loteVialYaExiste),
-// opcional para MIBG -- el servidor no lo exige en ninguno de los dos casos
-// (campo opcional en firestore.rules, sin cambios ahí). Estos tests cubren
-// sólo esa regla de UI, no el servicio real (mockeado).
+// N° de vial (4/11, actualizado 16/12): OPCIONAL para los dos isótopos --
+// antes era obligatorio en el formulario para Lutecio-177 (distingue viales
+// de un mismo lote de producción, ver mibgLote.js#loteVialYaExiste), pero
+// algunos proveedores no lo indican en la etiqueta, así que pasó a opcional
+// igual que ya era para MIBG. El servidor nunca lo exigió en ninguno de los
+// dos casos (campo opcional en firestore.rules, sin cambios ahí). Estos
+// tests cubren sólo esa regla de UI, no el servicio real (mockeado).
 import { describe, test, expect, vi, afterEach } from "vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -52,6 +54,14 @@ async function completarCamposComunes(user) {
   await user.type(labelInput("Fecha/hora de calibración"), "2026-11-01T10:00");
   await user.type(labelInput("Fecha de vencimiento"), "2027-01-01");
   await user.click(screen.getByRole("button", { name: "Sí, conforme" }));
+  // Molécula (16/12, sólo Lutecio-177, ver constants/moleculaLutecio.js): el
+  // <Sel> sólo existe en el DOM cuando isotopoId === "lutecio177" -- para
+  // MIBG este queryByText da null y no hace nada, sin que cada llamador de
+  // este helper (compartido entre los dos isótopos) tenga que distinguir.
+  const labelMolecula = screen.queryByText("Molécula", { selector: "label" });
+  if (labelMolecula) {
+    await user.selectOptions(labelMolecula.nextElementSibling, "LUTATHERA");
+  }
 }
 
 function botonGuardar() {
@@ -63,31 +73,28 @@ async function reemplazar(user, input, valor) {
   if (valor !== "") await user.type(input, valor);
 }
 
-describe("TabLoteDosisUnica -- N° de vial obligatorio sólo para Lutecio-177", () => {
-  test("Lutecio-177: 'Guardar lote' queda deshabilitado sin N° de vial, se habilita al completarlo", async () => {
+describe("TabLoteDosisUnica -- N° de vial, opcional para los dos isótopos (16/12)", () => {
+  test("Lutecio-177: 'Guardar lote' se habilita SIN N° de vial (ya no es obligatorio)", async () => {
     const user = userEvent.setup();
     render(<TabLoteDosisUnica catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} isotopoId="lutecio177" titulo="Lutecio-177" descripcion="" placeholderLote="LPS..." />);
     await user.click(screen.getByRole("button", { name: "+ Registrar lote nuevo" }));
     await completarCamposComunes(user);
 
-    expect(botonGuardar().disabled).toBe(true);
-
-    await user.type(labelInput("N° de vial"), "5");
     expect(botonGuardar().disabled).toBe(false);
   });
 
-  test("Lutecio-177: N° de vial en 0 o negativo deja 'Guardar lote' deshabilitado, con aviso", async () => {
+  test("Lutecio-177: N° de vial en 0 o negativo deja 'Guardar lote' deshabilitado, con aviso (si se tipea, igual tiene que ser válido)", async () => {
     const user = userEvent.setup();
     render(<TabLoteDosisUnica catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} isotopoId="lutecio177" titulo="Lutecio-177" descripcion="" placeholderLote="LPS..." />);
     await user.click(screen.getByRole("button", { name: "+ Registrar lote nuevo" }));
     await completarCamposComunes(user);
-    await user.type(labelInput("N° de vial"), "0");
+    await user.type(labelInput("N° de vial (opcional)"), "0");
 
     expect(botonGuardar().disabled).toBe(true);
     expect(screen.getByText(/N° de vial tiene que ser un número entero mayor a 0/)).toBeTruthy();
   });
 
-  test("MIBG: 'Guardar lote' se habilita SIN N° de vial (opcional para este isótopo)", async () => {
+  test("MIBG: 'Guardar lote' se habilita SIN N° de vial (sigue opcional, sin cambios)", async () => {
     const user = userEvent.setup();
     render(<TabLoteDosisUnica catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} isotopoId="mibg" titulo="MIBG" descripcion="" placeholderLote="123-45678" />);
     await user.click(screen.getByRole("button", { name: "+ Registrar lote nuevo" }));
@@ -101,13 +108,13 @@ describe("TabLoteDosisUnica -- N° de vial obligatorio sólo para Lutecio-177", 
   // cómo normalice un <input type="number"> del navegador real (eso no se
   // puede afirmar desde un test de componente en jsdom). Acá sólo se prueba
   // que el componente deshabilita y avisa para valores claramente
-  // inválidos como string.
+  // inválidos como string, igual para los dos isótopos.
   test.each(["5.7", "0", "-1"])("Lutecio-177: N° de vial %s es inválido -- deshabilita y avisa", async (valorInvalido) => {
     const user = userEvent.setup();
     render(<TabLoteDosisUnica catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} isotopoId="lutecio177" titulo="Lutecio-177" descripcion="" placeholderLote="LPS..." />);
     await user.click(screen.getByRole("button", { name: "+ Registrar lote nuevo" }));
     await completarCamposComunes(user);
-    await user.type(labelInput("N° de vial"), valorInvalido);
+    await user.type(labelInput("N° de vial (opcional)"), valorInvalido);
 
     expect(botonGuardar().disabled).toBe(true);
     expect(screen.getByText(/N° de vial tiene que ser un número entero mayor a 0/)).toBeTruthy();
@@ -118,13 +125,13 @@ describe("TabLoteDosisUnica -- N° de vial obligatorio sólo para Lutecio-177", 
     render(<TabLoteDosisUnica catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} isotopoId="lutecio177" titulo="Lutecio-177" descripcion="" placeholderLote="LPS..." />);
     await user.click(screen.getByRole("button", { name: "+ Registrar lote nuevo" }));
     await completarCamposComunes(user);
-    await user.type(labelInput("N° de vial"), "5");
+    await user.type(labelInput("N° de vial (opcional)"), "5");
 
     expect(botonGuardar().disabled).toBe(false);
     expect(screen.queryByText(/N° de vial tiene que ser un número entero mayor a 0/)).toBeNull();
   });
 
-  test("MIBG: la etiqueta del campo dice '(opcional)', a diferencia de Lutecio-177", async () => {
+  test("MIBG y Lutecio-177: la etiqueta del campo dice '(opcional)' en los dos casos", async () => {
     const user = userEvent.setup();
     render(<TabLoteDosisUnica catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} isotopoId="mibg" titulo="MIBG" descripcion="" placeholderLote="123-45678" />);
     await user.click(screen.getByRole("button", { name: "+ Registrar lote nuevo" }));
@@ -133,8 +140,91 @@ describe("TabLoteDosisUnica -- N° de vial obligatorio sólo para Lutecio-177", 
     cleanup();
     render(<TabLoteDosisUnica catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} isotopoId="lutecio177" titulo="Lutecio-177" descripcion="" placeholderLote="LPS..." />);
     await user.click(screen.getByRole("button", { name: "+ Registrar lote nuevo" }));
-    expect(screen.getByText("N° de vial")).toBeTruthy();
-    expect(screen.queryByText("N° de vial (opcional)")).toBeNull();
+    expect(screen.getByText("N° de vial (opcional)")).toBeTruthy();
+  });
+
+  test("Lutecio-177: muestra el texto de ayuda sobre la etiqueta del proveedor; MIBG no lo muestra", async () => {
+    const user = userEvent.setup();
+    render(<TabLoteDosisUnica catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} isotopoId="lutecio177" titulo="Lutecio-177" descripcion="" placeholderLote="LPS..." />);
+    await user.click(screen.getByRole("button", { name: "+ Registrar lote nuevo" }));
+    expect(screen.getByText(/Completalo si tu proveedor lo indica en la etiqueta/)).toBeTruthy();
+
+    cleanup();
+    render(<TabLoteDosisUnica catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} isotopoId="mibg" titulo="MIBG" descripcion="" placeholderLote="123-45678" />);
+    await user.click(screen.getByRole("button", { name: "+ Registrar lote nuevo" }));
+    expect(screen.queryByText(/Completalo si tu proveedor lo indica en la etiqueta/)).toBeNull();
+  });
+});
+
+describe("TabLoteDosisUnica -- Molécula (16/12, sólo Lutecio-177, ver constants/moleculaLutecio.js)", () => {
+  test("MIBG: el <Sel> Molécula no aparece", async () => {
+    const user = userEvent.setup();
+    render(<TabLoteDosisUnica catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} isotopoId="mibg" titulo="MIBG" descripcion="" placeholderLote="123-45678" />);
+    await user.click(screen.getByRole("button", { name: "+ Registrar lote nuevo" }));
+    expect(screen.queryByText("Molécula", { selector: "label" })).toBeNull();
+  });
+
+  test("Lutecio-177: 'Guardar lote' queda deshabilitado sin elegir molécula, se habilita al elegir un preset", async () => {
+    const user = userEvent.setup();
+    render(<TabLoteDosisUnica catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} isotopoId="lutecio177" titulo="Lutecio-177" descripcion="" placeholderLote="LPS..." />);
+    await user.click(screen.getByRole("button", { name: "+ Registrar lote nuevo" }));
+    await user.type(labelInput("N° de lote"), "LPS261101E-25");
+    await user.type(labelInput("Proveedor"), "Tecnonuclear");
+    await user.type(labelInput("Actividad calibrada (mCi)"), "150");
+    await user.type(labelInput("Volumen (mL)"), "10");
+    await user.type(labelInput("Fecha/hora de calibración"), "2026-11-01T10:00");
+    await user.type(labelInput("Fecha de vencimiento"), "2027-01-01");
+    await user.click(screen.getByRole("button", { name: "Sí, conforme" }));
+
+    expect(botonGuardar().disabled).toBe(true);
+
+    await user.selectOptions(labelInput("Molécula"), "LUTATHERA");
+    expect(botonGuardar().disabled).toBe(false);
+  });
+
+  test("Lutecio-177: con molécula OTRO, 'Guardar lote' queda deshabilitado sin el texto libre, se habilita al completarlo", async () => {
+    const user = userEvent.setup();
+    render(<TabLoteDosisUnica catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} isotopoId="lutecio177" titulo="Lutecio-177" descripcion="" placeholderLote="LPS..." />);
+    await user.click(screen.getByRole("button", { name: "+ Registrar lote nuevo" }));
+    await completarCamposComunes(user); // deja molécula = LUTATHERA por defecto
+
+    await user.selectOptions(labelInput("Molécula"), "OTRO");
+    expect(botonGuardar().disabled).toBe(true);
+
+    await user.type(labelInput("¿Cuál?"), "Lu-177-PSMA");
+    expect(botonGuardar().disabled).toBe(false);
+  });
+
+  test("al volver de OTRO a un preset, se limpia el texto libre (no viaja oculto en el payload)", async () => {
+    const { addMibgLote } = await import("../../services/firestore/mibgLotes.js");
+    addMibgLote.mockClear();
+    const user = userEvent.setup();
+    render(<TabLoteDosisUnica catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} isotopoId="lutecio177" titulo="Lutecio-177" descripcion="" placeholderLote="LPS..." />);
+    await user.click(screen.getByRole("button", { name: "+ Registrar lote nuevo" }));
+    await completarCamposComunes(user);
+    await user.selectOptions(labelInput("Molécula"), "OTRO");
+    await user.type(labelInput("¿Cuál?"), "Lu-177-PSMA");
+    await user.selectOptions(labelInput("Molécula"), "LUTATHERA");
+    await user.click(botonGuardar());
+
+    expect(addMibgLote).toHaveBeenCalledTimes(1);
+    const payload = addMibgLote.mock.calls[0][0];
+    expect(payload.molecula).toBe("LUTATHERA");
+    expect("moleculaOtro" in payload).toBe(false);
+  });
+
+  test("payload de MIBG nunca incluye molecula", async () => {
+    const { addMibgLote } = await import("../../services/firestore/mibgLotes.js");
+    addMibgLote.mockClear();
+    const user = userEvent.setup();
+    render(<TabLoteDosisUnica catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} isotopoId="mibg" titulo="MIBG" descripcion="" placeholderLote="123-45678" />);
+    await user.click(screen.getByRole("button", { name: "+ Registrar lote nuevo" }));
+    await completarCamposComunes(user);
+    await user.click(botonGuardar());
+
+    expect(addMibgLote).toHaveBeenCalledTimes(1);
+    const payload = addMibgLote.mock.calls[0][0];
+    expect("molecula" in payload).toBe(false);
   });
 });
 
@@ -200,7 +290,8 @@ describe("TabLoteDosisUnica -- payload real que recibe addMibgLote", () => {
     await user.type(labelInput("Fecha/hora de calibración"), "2026-11-01T10:00");
     await user.type(labelInput("Fecha de vencimiento"), "2027-01-01");
     await user.click(screen.getByRole("button", { name: "Sí, conforme" }));
-    await user.type(labelInput("N° de vial"), "5");
+    await user.selectOptions(labelInput("Molécula"), "LUTATHERA");
+    await user.type(labelInput("N° de vial (opcional)"), "5");
     await user.click(botonGuardar());
 
     expect(addMibgLote).toHaveBeenCalledTimes(1);
@@ -208,6 +299,7 @@ describe("TabLoteDosisUnica -- payload real que recibe addMibgLote", () => {
     expect(payload.numeroLote).toBe("LPS261101E-25");
     expect(payload.numeroVial).toBe(5);
     expect(typeof payload.numeroVial).toBe("number");
+    expect(payload.molecula).toBe("LUTATHERA");
   });
 
   test("MIBG sin N° de vial: el payload NO incluye numeroVial", async () => {
@@ -243,7 +335,7 @@ describe("TabLoteDosisUnica -- el aviso de vial duplicado no parpadea contra el 
     render(<TabLoteDosisUnica catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} isotopoId="lutecio177" titulo="Lutecio-177" descripcion="" placeholderLote="LPS..." />);
     await user.click(screen.getByRole("button", { name: "+ Registrar lote nuevo" }));
     await completarCamposComunes(user);
-    await user.type(labelInput("N° de vial"), "5");
+    await user.type(labelInput("N° de vial (opcional)"), "5");
 
     expect(screen.getByText(/Ya existe un lote activo con el mismo N° de lote y N° de vial/)).toBeTruthy();
   });
@@ -263,7 +355,7 @@ describe("TabLoteDosisUnica -- el aviso de vial duplicado no parpadea contra el 
     render(<TabLoteDosisUnica catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} isotopoId="lutecio177" titulo="Lutecio-177" descripcion="" placeholderLote="LPS..." />);
     await user.click(screen.getByRole("button", { name: "+ Registrar lote nuevo" }));
     await completarCamposComunes(user);
-    await user.type(labelInput("N° de vial"), "5");
+    await user.type(labelInput("N° de vial (opcional)"), "5");
     await user.click(botonGuardar()); // addMibgLote queda PENDIENTE -- guardando=true
 
     // Simula lo que hace Firestore de verdad: el onSnapshot en vivo entrega
@@ -416,7 +508,8 @@ describe("TabLoteDosisUnica -- aviso de calibración futura (no bloqueante)", ()
     await user.type(labelInput("Fecha/hora de calibración"), futura);
     await user.type(labelInput("Fecha de vencimiento"), "2027-01-01");
     await user.click(screen.getByRole("button", { name: "Sí, conforme" }));
-    await user.type(labelInput("N° de vial"), "5");
+    await user.selectOptions(labelInput("Molécula"), "LUTATHERA");
+    await user.type(labelInput("N° de vial (opcional)"), "5");
 
     expect(screen.getByText(AVISO_CALIBRACION_FUTURA)).toBeTruthy();
     expect(botonGuardar().disabled).toBe(false);

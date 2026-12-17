@@ -3161,6 +3161,13 @@ function mibgLoteBase(overrides = {}) {
     sedeId: SEDE_A, numeroLote: loteDePrueba(), proveedor: "IPEN",
     actividadCalibrada: 150, volumen: 10, fechaHoraCalibracion: new Date(),
     fechaVencimiento: "2027-01-01", isotopoId: "mibg", conformidad: true, observacion: "",
+    // molecula (16/12): SÓLO la exige moleculaLutecioValida() cuando
+    // isotopoId == 'lutecio177' -- acá va de default para que los tests de
+    // Lutecio-177 de ABAJO (ya escritos antes de este campo) no tengan que
+    // tocarse uno por uno; para MIBG es un campo extra inocuo (la regla no
+    // usa hasOnly(), ignora de más). Los tests de este campo la sacan/cambian
+    // explícitamente, ver más abajo.
+    molecula: "LUTATHERA",
     ...overrides,
   };
 }
@@ -3219,6 +3226,59 @@ test("lote con isotopoId inválido es rechazado", async () => {
 test("control positivo: lote con isotopoId 'lutecio177' es aceptado", async () => {
   await loguearComo(PERSONAS.admin);
   const ref = await addDoc(collection(db, "mibg_lote"), mibgLoteBase({ usuarioEmail: PERSONAS.admin.email, usuarioNombre: "Admin", isotopoId: "lutecio177" }));
+  const snap = await getDoc(ref);
+  assert.ok(snap.exists());
+});
+
+// Molécula de Lutecio-177 (16/12, moleculaLutecioValida() en firestore.rules,
+// ver constants/moleculaLutecio.js) -- mismo patrón OTRO+texto libre que
+// sitioInyeccionValido(). SÓLO se exige/valida cuando isotopoId ==
+// 'lutecio177'; para MIBG no existe ninguna rama nueva (último test de este
+// bloque).
+test("lote de Lutecio-177 sin molécula es rechazado", async () => {
+  await loguearComo(PERSONAS.admin);
+  const { molecula: _molecula, ...sinMolecula } = mibgLoteBase({ usuarioEmail: PERSONAS.admin.email, usuarioNombre: "Admin", isotopoId: "lutecio177" });
+  await assertPermissionDenied(() => addDoc(collection(db, "mibg_lote"), sinMolecula));
+});
+
+test("control positivo: lote de Lutecio-177 con molécula preset (LU_FAP_2286) es aceptado", async () => {
+  await loguearComo(PERSONAS.admin);
+  const ref = await addDoc(collection(db, "mibg_lote"), mibgLoteBase({ usuarioEmail: PERSONAS.admin.email, usuarioNombre: "Admin", isotopoId: "lutecio177", molecula: "LU_FAP_2286" }));
+  const snap = await getDoc(ref);
+  assert.ok(snap.exists());
+});
+
+test("lote de Lutecio-177 con molécula OTRO sin texto libre es rechazado", async () => {
+  await loguearComo(PERSONAS.admin);
+  await assertPermissionDenied(() =>
+    addDoc(collection(db, "mibg_lote"), mibgLoteBase({ usuarioEmail: PERSONAS.admin.email, usuarioNombre: "Admin", isotopoId: "lutecio177", molecula: "OTRO", moleculaOtro: "" }))
+  );
+});
+
+test("lote de Lutecio-177 con molécula OTRO y texto de más de 40 caracteres es rechazado", async () => {
+  await loguearComo(PERSONAS.admin);
+  await assertPermissionDenied(() =>
+    addDoc(collection(db, "mibg_lote"), mibgLoteBase({
+      usuarioEmail: PERSONAS.admin.email, usuarioNombre: "Admin", isotopoId: "lutecio177",
+      molecula: "OTRO", moleculaOtro: "a".repeat(41),
+    }))
+  );
+});
+
+test("control positivo: lote de Lutecio-177 con molécula OTRO y texto válido (<=40) es aceptado", async () => {
+  await loguearComo(PERSONAS.admin);
+  const ref = await addDoc(collection(db, "mibg_lote"), mibgLoteBase({
+    usuarioEmail: PERSONAS.admin.email, usuarioNombre: "Admin", isotopoId: "lutecio177",
+    molecula: "OTRO", moleculaOtro: "Lu-177-PSMA",
+  }));
+  const snap = await getDoc(ref);
+  assert.ok(snap.exists());
+});
+
+test("control positivo: lote de MIBG sigue aceptándose sin el campo molécula, igual que antes de este cambio", async () => {
+  await loguearComo(PERSONAS.admin);
+  const { molecula: _molecula, ...sinMolecula } = mibgLoteBase({ usuarioEmail: PERSONAS.admin.email, usuarioNombre: "Admin" }); // isotopoId default: 'mibg'
+  const ref = await addDoc(collection(db, "mibg_lote"), sinMolecula);
   const snap = await getDoc(ref);
   assert.ok(snap.exists());
 });

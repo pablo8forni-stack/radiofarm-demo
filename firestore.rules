@@ -500,6 +500,18 @@ service cloud.firestore {
         ? intentoMasAltoActivo('lote_', loteId)
         : intentoMasAltoActivo('mibg_', loteId);
     }
+    // Molécula de Lutecio-177 (16/12, ver constants/moleculaLutecio.js) --
+    // mismo patrón OTRO+texto libre que sitioInyeccionValido() (abajo), sólo
+    // que acá vive en mibg_lote, no en actas. SÓLO se exige/valida cuando
+    // d.isotopoId == 'lutecio177' (ver uso en mibgLoteValido()) -- MIBG
+    // jamás pasa por esta función, ni para validar ni para rechazar: un doc
+    // de MIBG sin el campo sigue aceptándose exactamente igual que hoy.
+    function moleculaLutecioValida(d) {
+      return d.molecula in ['LUTATHERA', 'LU_FAP_2286', 'OTRO'] &&
+        (d.molecula != 'OTRO' ||
+          (d.moleculaOtro is string &&
+           d.moleculaOtro.size() > 0 && d.moleculaOtro.size() <= 40));
+    }
     // Sede de trabajo del admin (2026-11-04): el alta de un lote nuevo
     // (MIBG/Lutecio-177) nunca es cross-sede, sin excepciones -- a
     // diferencia de movimientos/actas, acá no hace falta distinguir por
@@ -518,7 +530,8 @@ service cloud.firestore {
         d.isotopoId in ['mibg', 'lutecio177'] &&
         d.observacion is string &&
         d.conformidad is bool &&
-        (d.conformidad == true || d.observacion.size() > 0);
+        (d.conformidad == true || d.observacion.size() > 0) &&
+        (d.isotopoId != 'lutecio177' || moleculaLutecioValida(d));
     }
     match /mibg_lote/{loteId} {
       // resource == null: mismo motivo que en actas más abajo -- si loteId

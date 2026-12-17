@@ -11,6 +11,7 @@ import { addMibgLote, listenMibgLotes } from "../../services/firestore/mibgLotes
 import { normalizarNumeroLoteDosisUnica, loteVialYaExiste, numeroVialEsEnteroPositivo, ordenarLotesPorCarga, calibracionEsFutura } from "../../helpers/mibgLote.js";
 import { actividadCalibradaHaciaAtras } from "../../helpers/decaimientoLu177.js";
 import { useEstadoListadoLotes } from "../../hooks/useEstadoListadoLotes.js";
+import { MOLECULAS_LUTECIO } from "../../constants/moleculaLutecio.js";
 
 // concentracionCalibracion/actividadAdministracion/fechaHoraAdministracion y
 // calibradaTocada son EFÍMEROS -- sólo existen acá para calcular
@@ -22,6 +23,7 @@ import { useEstadoListadoLotes } from "../../hooks/useEstadoListadoLotes.js";
 const VACIO = {
   numeroLote: "", numeroVial: "", proveedor: "", actividadCalibrada: "", volumen: "", fechaHoraCalibracion: "", fechaVencimiento: "", conformidad: null, obs: "",
   concentracionCalibracion: "", actividadAdministracion: "", fechaHoraAdministracion: "", calibradaTocada: false,
+  molecula: "", moleculaOtro: "",
 };
 
 // Paso 6 (9/11): estados del LISTADO -- vienen de useEstadoListadoLotes
@@ -208,17 +210,27 @@ export function TabLoteDosisUnica({ catalogo, usuario, esAdmin, onToast, isotopo
 
   // N° de vial: distingue viales de un mismo lote de producción (ej. vial 5
   // y vial 6 de LPS261101E-25, caso real de Pablo, 4/11 -- sin esto eran
-  // indistinguibles en el picker de TabPacientes.jsx). Obligatorio para
-  // Lutecio-177 en el formulario (el servidor no lo exige -- campo opcional
-  // en firestore.rules, ver mibgLoteValido, sin cambios ahí); para MIBG es
-  // opcional pero si se tipea igual tiene que ser entero positivo.
-  const numeroVialRequerido = isotopoId === "lutecio177";
+  // indistinguibles en el picker de TabPacientes.jsx). Opcional para los DOS
+  // isótopos (16/12: antes era obligatorio para Lutecio-177 -- algunos
+  // proveedores no lo indican en la etiqueta, y bloquear la carga por un dato
+  // que no siempre existe era peor que dejarlo opcional, igual que MIBG
+  // siempre fue). El servidor nunca lo exigió -- campo opcional en
+  // firestore.rules, ver mibgLoteValido, sin cambios ahí. Si se tipea, igual
+  // tiene que ser entero positivo, para cualquiera de los dos isótopos.
   const numeroVialIngresado = form.numeroVial.trim() !== "";
   // Validación pura, testeada aparte (numeroVialEsEnteroPositivo,
   // helpers/mibgLote.js) -- no depende de cómo normalice el navegador un
   // <input type="number"> (eso lo decide el navegador, no este código).
   const numeroVialNum = numeroVialIngresado ? Number(form.numeroVial) : null;
   const numeroVialEsValido = !numeroVialIngresado || numeroVialEsEnteroPositivo(form.numeroVial);
+
+  // Molécula (16/12, sólo Lutecio-177 -- ver constants/moleculaLutecio.js):
+  // mismo patrón OTRO+texto libre que ya usa Sitio de inyección
+  // (constants/sitioInyeccion.js), sin ninguna relación con el campo de
+  // arriba. MIBG nunca la pide ni la valida -- no hay otra molécula hoy
+  // mezclada en esa colección.
+  const moleculaRequerida = isotopoId === "lutecio177";
+  const moleculaFalta = moleculaRequerida && (!form.molecula || (form.molecula === "OTRO" && !form.moleculaOtro.trim()));
 
   // Aviso NO bloqueante -- mismo numeroLote normalizado + mismo numeroVial +
   // misma sede, en un lote no anulado. Comparación local (lotesTodos no
@@ -263,8 +275,8 @@ export function TabLoteDosisUnica({ catalogo, usuario, esAdmin, onToast, isotopo
     if (!form.numeroLote.trim() || !form.proveedor.trim() || !form.actividadCalibrada || !form.volumen || !form.fechaHoraCalibracion || !form.fechaVencimiento) return;
     if (form.conformidad === null) return;
     if (!form.conformidad && !form.obs.trim()) return;
-    if (numeroVialRequerido && !numeroVialIngresado) return;
     if (!numeroVialEsValido) return;
+    if (moleculaFalta) return;
     const actividadCalibradaNum = parseFloat(form.actividadCalibrada);
     const volumenNum = parseFloat(form.volumen);
     if (!(actividadCalibradaNum > 0) || !(volumenNum > 0)) return;
@@ -284,6 +296,7 @@ export function TabLoteDosisUnica({ catalogo, usuario, esAdmin, onToast, isotopo
         conformidad: form.conformidad,
         usuarioNombre: usuario.nombre, usuarioEmail: usuario.email, observacion: form.obs.trim(),
         ...(numeroVialNum != null ? { numeroVial: numeroVialNum } : {}),
+        ...(moleculaRequerida ? { molecula: form.molecula, ...(form.molecula === "OTRO" ? { moleculaOtro: form.moleculaOtro.trim() } : {}) } : {}),
       });
       onToast("Lote registrado");
       setMostrarForm(false);
@@ -338,12 +351,38 @@ export function TabLoteDosisUnica({ catalogo, usuario, esAdmin, onToast, isotopo
               onChange={(e) => setForm((f) => ({ ...f, numeroLote: e.target.value.toUpperCase() }))}
               onBlur={() => setForm((f) => ({ ...f, numeroLote: normalizarNumeroLoteDosisUnica(f.numeroLote) }))}
               placeholder={placeholderLote} />
-            {/* Obligatorio para Lutecio-177 (distingue viales del mismo lote
-                de producción, ver comentario en guardar()) -- opcional para
-                MIBG, pero si se tipea igual tiene que ser entero positivo. */}
-            <Input label={`N° de vial${numeroVialRequerido ? "" : " (opcional)"}`} type="number" min={1} step={1}
-              value={form.numeroVial} onChange={(e) => setForm((f) => ({ ...f, numeroVial: e.target.value }))} placeholder="5" />
+            {/* Opcional para los DOS isótopos (16/12, ver comentario largo en
+                guardar()) -- algunos proveedores de Lutecio-177 no lo indican
+                en la etiqueta. Si se tipea, igual tiene que ser entero
+                positivo. */}
+            <Input label="N° de vial (opcional)" type="number" min={1} step={1}
+              value={form.numeroVial} onChange={(e) => setForm((f) => ({ ...f, numeroVial: e.target.value }))} placeholder="5"
+              hint={isotopoId === "lutecio177" ? "Completalo si tu proveedor lo indica en la etiqueta." : undefined} />
             <Input label="Proveedor" value={form.proveedor} onChange={(e) => setForm((f) => ({ ...f, proveedor: e.target.value }))} placeholder="Ej: IPEN" />
+            {/* Molécula (16/12, sólo Lutecio-177 -- ver
+                constants/moleculaLutecio.js): mismo patrón OTRO+texto libre
+                que Sitio de inyección (TabPacientes.jsx), límite 40
+                caracteres en "¿Cuál?". MIBG no la pide ni la valida. */}
+            {isotopoId === "lutecio177" && (<>
+              <Sel
+                label="Molécula"
+                value={form.molecula}
+                onChange={(e) => setForm((f) => ({ ...f, molecula: e.target.value, ...(e.target.value !== "OTRO" ? { moleculaOtro: "" } : {}) }))}
+              >
+                <option value="">Seleccionar...</option>
+                {MOLECULAS_LUTECIO.map((m) => (
+                  <option key={m.codigo} value={m.codigo}>{m.etiqueta}</option>
+                ))}
+              </Sel>
+              {form.molecula === "OTRO" && (
+                <Input
+                  label="¿Cuál?"
+                  value={form.moleculaOtro}
+                  onChange={(e) => setForm((f) => ({ ...f, moleculaOtro: e.target.value.slice(0, 40) }))}
+                  placeholder="Ej: Lu-177-PSMA"
+                />
+              )}
+            </>)}
             <Input label="Actividad calibrada (mCi)" type="number" min={0} step={0.1} value={form.actividadCalibrada}
               onChange={(e) => setForm((f) => ({ ...f, actividadCalibrada: e.target.value, calibradaTocada: true }))} placeholder={placeholderActividad} />
             <Input label="Volumen (mL)" type="number" min={0} step={0.1} value={form.volumen} onChange={(e) => setForm((f) => ({ ...f, volumen: e.target.value }))} placeholder="10" />
@@ -423,7 +462,7 @@ export function TabLoteDosisUnica({ catalogo, usuario, esAdmin, onToast, isotopo
             <Btn onClick={guardar} disabled={
               guardando || !form.numeroLote.trim() || !form.proveedor.trim() || !form.actividadCalibrada || !form.volumen ||
               !form.fechaHoraCalibracion || !form.fechaVencimiento || form.conformidad === null || (!form.conformidad && !form.obs.trim()) ||
-              (numeroVialRequerido && !numeroVialIngresado) || !numeroVialEsValido || actividadCalibradaInvalida || volumenInvalido
+              !numeroVialEsValido || actividadCalibradaInvalida || volumenInvalido || moleculaFalta
             }>
               {guardando ? "Guardando..." : "Guardar lote"}
             </Btn>
