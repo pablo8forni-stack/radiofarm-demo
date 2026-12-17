@@ -3167,7 +3167,7 @@ function mibgLoteBase(overrides = {}) {
     // tocarse uno por uno; para MIBG es un campo extra inocuo (la regla no
     // usa hasOnly(), ignora de más). Los tests de este campo la sacan/cambian
     // explícitamente, ver más abajo.
-    molecula: "LUTATHERA",
+    molecula: "DOTATATE",
     ...overrides,
   };
 }
@@ -3244,6 +3244,13 @@ test("lote de Lutecio-177 sin molécula es rechazado", async () => {
 test("control positivo: lote de Lutecio-177 con molécula preset (LU_FAP_2286) es aceptado", async () => {
   await loguearComo(PERSONAS.admin);
   const ref = await addDoc(collection(db, "mibg_lote"), mibgLoteBase({ usuarioEmail: PERSONAS.admin.email, usuarioNombre: "Admin", isotopoId: "lutecio177", molecula: "LU_FAP_2286" }));
+  const snap = await getDoc(ref);
+  assert.ok(snap.exists());
+});
+
+test("control positivo: lote de Lutecio-177 con molécula preset (PSMA) es aceptado", async () => {
+  await loguearComo(PERSONAS.admin);
+  const ref = await addDoc(collection(db, "mibg_lote"), mibgLoteBase({ usuarioEmail: PERSONAS.admin.email, usuarioNombre: "Admin", isotopoId: "lutecio177", molecula: "PSMA" }));
   const snap = await getDoc(ref);
   assert.ok(snap.exists());
 });

@@ -60,7 +60,7 @@ async function completarCamposComunes(user) {
   // este helper (compartido entre los dos isótopos) tenga que distinguir.
   const labelMolecula = screen.queryByText("Molécula", { selector: "label" });
   if (labelMolecula) {
-    await user.selectOptions(labelMolecula.nextElementSibling, "LUTATHERA");
+    await user.selectOptions(labelMolecula.nextElementSibling, "DOTATATE");
   }
 }
 
@@ -178,7 +178,7 @@ describe("TabLoteDosisUnica -- Molécula (16/12, sólo Lutecio-177, ver constant
 
     expect(botonGuardar().disabled).toBe(true);
 
-    await user.selectOptions(labelInput("Molécula"), "LUTATHERA");
+    await user.selectOptions(labelInput("Molécula"), "DOTATATE");
     expect(botonGuardar().disabled).toBe(false);
   });
 
@@ -186,7 +186,7 @@ describe("TabLoteDosisUnica -- Molécula (16/12, sólo Lutecio-177, ver constant
     const user = userEvent.setup();
     render(<TabLoteDosisUnica catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} isotopoId="lutecio177" titulo="Lutecio-177" descripcion="" placeholderLote="LPS..." />);
     await user.click(screen.getByRole("button", { name: "+ Registrar lote nuevo" }));
-    await completarCamposComunes(user); // deja molécula = LUTATHERA por defecto
+    await completarCamposComunes(user); // deja molécula = DOTATATE por defecto
 
     await user.selectOptions(labelInput("Molécula"), "OTRO");
     expect(botonGuardar().disabled).toBe(true);
@@ -204,12 +204,12 @@ describe("TabLoteDosisUnica -- Molécula (16/12, sólo Lutecio-177, ver constant
     await completarCamposComunes(user);
     await user.selectOptions(labelInput("Molécula"), "OTRO");
     await user.type(labelInput("¿Cuál?"), "Lu-177-PSMA");
-    await user.selectOptions(labelInput("Molécula"), "LUTATHERA");
+    await user.selectOptions(labelInput("Molécula"), "DOTATATE");
     await user.click(botonGuardar());
 
     expect(addMibgLote).toHaveBeenCalledTimes(1);
     const payload = addMibgLote.mock.calls[0][0];
-    expect(payload.molecula).toBe("LUTATHERA");
+    expect(payload.molecula).toBe("DOTATATE");
     expect("moleculaOtro" in payload).toBe(false);
   });
 
@@ -290,7 +290,7 @@ describe("TabLoteDosisUnica -- payload real que recibe addMibgLote", () => {
     await user.type(labelInput("Fecha/hora de calibración"), "2026-11-01T10:00");
     await user.type(labelInput("Fecha de vencimiento"), "2027-01-01");
     await user.click(screen.getByRole("button", { name: "Sí, conforme" }));
-    await user.selectOptions(labelInput("Molécula"), "LUTATHERA");
+    await user.selectOptions(labelInput("Molécula"), "DOTATATE");
     await user.type(labelInput("N° de vial (opcional)"), "5");
     await user.click(botonGuardar());
 
@@ -299,7 +299,7 @@ describe("TabLoteDosisUnica -- payload real que recibe addMibgLote", () => {
     expect(payload.numeroLote).toBe("LPS261101E-25");
     expect(payload.numeroVial).toBe(5);
     expect(typeof payload.numeroVial).toBe("number");
-    expect(payload.molecula).toBe("LUTATHERA");
+    expect(payload.molecula).toBe("DOTATATE");
   });
 
   test("MIBG sin N° de vial: el payload NO incluye numeroVial", async () => {
@@ -508,7 +508,7 @@ describe("TabLoteDosisUnica -- aviso de calibración futura (no bloqueante)", ()
     await user.type(labelInput("Fecha/hora de calibración"), futura);
     await user.type(labelInput("Fecha de vencimiento"), "2027-01-01");
     await user.click(screen.getByRole("button", { name: "Sí, conforme" }));
-    await user.selectOptions(labelInput("Molécula"), "LUTATHERA");
+    await user.selectOptions(labelInput("Molécula"), "DOTATATE");
     await user.type(labelInput("N° de vial (opcional)"), "5");
 
     expect(screen.getByText(AVISO_CALIBRACION_FUTURA)).toBeTruthy();

@@ -507,7 +507,7 @@ service cloud.firestore {
     // jamás pasa por esta función, ni para validar ni para rechazar: un doc
     // de MIBG sin el campo sigue aceptándose exactamente igual que hoy.
     function moleculaLutecioValida(d) {
-      return d.molecula in ['LUTATHERA', 'LU_FAP_2286', 'OTRO'] &&
+      return d.molecula in ['DOTATATE', 'PSMA', 'LU_FAP_2286', 'OTRO'] &&
         (d.molecula != 'OTRO' ||
           (d.moleculaOtro is string &&
            d.moleculaOtro.size() > 0 && d.moleculaOtro.size() <= 40));

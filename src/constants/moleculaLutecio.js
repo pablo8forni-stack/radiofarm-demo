@@ -5,7 +5,8 @@
 // PROVISORIA -- las técnicas pueden pedir cambios, por eso vive en una sola
 // constante y no repartida por los formularios.
 export const MOLECULAS_LUTECIO = [
-  { codigo: "LUTATHERA", etiqueta: "Lutathera (Lu-177 dotatate)" },
+  { codigo: "DOTATATE", etiqueta: "Lu-177 Dotatate" },
+  { codigo: "PSMA", etiqueta: "Lu-177 PSMA" },
   { codigo: "LU_FAP_2286", etiqueta: "Lu-FAP-2286" },
   { codigo: "OTRO", etiqueta: "Otro" },
 ];
