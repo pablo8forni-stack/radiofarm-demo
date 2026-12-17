@@ -729,21 +729,25 @@ test("estadoPorLoteDosisUnica: lote ANULADO (no la administración) -- nunca dis
   assert.equal(estado.get(loteRef.id).estado, "anulado");
 });
 
-test("estadoPorLoteDosisUnica: vencido INCLUSIVE desde el día del EXP -- no disponible; vence mañana -- sí disponible", async () => {
+test("estadoPorLoteDosisUnica: vencido RECIÉN desde el día SIGUIENTE al EXP (parche 17/12) -- hoy todavía disponible, ayer vencido, mañana disponible", async () => {
   const anulaciones = new Map();
   const hoyISO = hoy();
   const manana = new Date(); manana.setDate(manana.getDate() + 1);
   const mananaISO = `${manana.getFullYear()}-${String(manana.getMonth() + 1).padStart(2, "0")}-${String(manana.getDate()).padStart(2, "0")}`;
+  const ayer = new Date(); ayer.setDate(ayer.getDate() - 1);
+  const ayerISO = `${ayer.getFullYear()}-${String(ayer.getMonth() + 1).padStart(2, "0")}-${String(ayer.getDate()).padStart(2, "0")}`;
 
   const estado = await estadoPorLoteDosisUnica(
     [
       { id: "vence-hoy", fechaVencimiento: hoyISO },
       { id: "vence-mañana", fechaVencimiento: mananaISO },
+      { id: "vencio-ayer", fechaVencimiento: ayerISO },
     ],
     { anulaciones, prefijo: "lote_", hoyISO }
   );
-  assert.equal(estado.get("vence-hoy").estado, "vencido", "vence HOY mismo -- ya no disponible, inclusive");
+  assert.equal(estado.get("vence-hoy").estado, "disponible", "caso real de esta noche: vence HOY mismo -- sigue disponible durante todo el día calendario del EXP");
   assert.equal(estado.get("vence-mañana").estado, "disponible");
+  assert.equal(estado.get("vencio-ayer").estado, "vencido", "venció AYER -- recién ahí pasa a vencido");
 });
 
 // fechaVencimiento es OBLIGATORIO en firestore.rules#mibgLoteValido (ningún
@@ -1241,6 +1245,23 @@ test("estadoDeUnLoteListado: lote vencido SIN uso -- 'vencido-sin-uso' (atenció
   const estado = await estadoDeUnLoteListado({ id: loteRef.id, fechaVencimiento: "2020-01-01" }, { anulaciones, prefijo: "lote_", hoyISO: hoy(), onLectura: () => lecturas++ });
   assert.equal(estado.estado, "vencido-sin-uso");
   assert.equal(lecturas, 5, "nunca usado -- agota los 5 intentos antes de poder descartar el uso");
+});
+
+test("estadoDeUnLoteListado: lote que vence HOY mismo, sin uso -- sigue 'disponible' (parche 17/12, caso real de esta noche: BACON/LUFAP151226, vencimiento recién a las 16:00hs de hoy)", async () => {
+  await loguearComo(PERSONAS.tecnicoA);
+  const numeroLote = `PASO6-VENCEHOY-${Date.now()}`;
+  const hoyISO = hoy();
+  const loteRef = await addMibgLote({
+    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE",
+    numeroLote, proveedor: "Tecnonuclear", actividadCalibrada: 150, volumen: 10,
+    fechaHoraCalibracion: new Date(), fechaVencimiento: hoyISO, conformidad: true,
+    usuarioNombre: PERSONAS.tecnicoA.nombre, usuarioEmail: PERSONAS.tecnicoA.email, observacion: "",
+  });
+
+  const anulaciones = await anulacionesComoMapa(SEDE_A);
+  let lecturas = 0;
+  const estado = await estadoDeUnLoteListado({ id: loteRef.id, fechaVencimiento: hoyISO }, { anulaciones, prefijo: "lote_", hoyISO, onLectura: () => lecturas++ });
+  assert.equal(estado.estado, "disponible", "fechaVencimiento == hoyISO ya NO cuenta como vencido -- recién al día siguiente");
 });
 
 test("estadoDeUnLoteListado: lote SIN fechaVencimiento y sin uso -- 'sin-vencimiento', también agota los 5 intentos", async () => {

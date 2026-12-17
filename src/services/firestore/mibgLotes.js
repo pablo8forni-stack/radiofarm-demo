@@ -132,9 +132,16 @@ export async function usoActivoDeLote(loteId, { prefijo, anulaciones, onLectura 
 // `new Date()` acá adentro) para que esta función sea pura en el tiempo:
 // testeable sin pisar el reloj del sistema.
 //
-// Vencido = INCLUSIVE desde el día del EXP (decisión de Pablo, 4/11): el
-// lote deja de estar disponible EL MISMO día de su fechaVencimiento, no al
-// día siguiente -- por eso la comparación es `<= hoyISO`, no `< hoyISO`.
+// Vencido = a partir del día SIGUIENTE al EXP (parche 17/12, reemplaza la
+// decisión del 4/11 de cortar el mismo día): fechaVencimiento sólo guarda la
+// fecha calendario, nunca la hora real de vencimiento (el form de carga es
+// un <input type="date">), así que cortar el mismo día (`<= hoyISO`) daba
+// lotes "vencidos" desde las 00:00 del día del EXP aunque venzan recién a la
+// tarde -- bloqueaba administrar una dosis real con horas de margen todavía.
+// Por eso la comparación es `< hoyISO`: el lote sigue disponible las 24hs del
+// día de su fechaVencimiento, y pasa a vencido recién al día siguiente. Esto
+// es un parche consciente, no la solución completa -- la solución completa
+// (capturar la hora real de vencimiento) queda pendiente para otra sesión.
 //
 // "no-verificable": usoActivoDeLote puede rechazar con permission-denied
 // real si sedeAuditando (admin) no coincide con la sede de la acta de uso
@@ -147,7 +154,7 @@ export async function estadoPorLoteDosisUnica(lotes, { anulaciones, prefijo, hoy
   for (const l of lotes) {
     if (anulaciones.has(l.id)) { estadoPorLoteId.set(l.id, { estado: "anulado", uso: null, error: null }); continue; }
     if (!l.fechaVencimiento) { estadoPorLoteId.set(l.id, { estado: "sin-vencimiento", uso: null, error: null }); continue; }
-    if (l.fechaVencimiento <= hoyISO) { estadoPorLoteId.set(l.id, { estado: "vencido", uso: null, error: null }); continue; }
+    if (l.fechaVencimiento < hoyISO) { estadoPorLoteId.set(l.id, { estado: "vencido", uso: null, error: null }); continue; }
     porVerificarUso.push(l);
   }
 
@@ -213,7 +220,7 @@ export async function estadoDeUnLoteListado(lote, { anulaciones, prefijo, hoyISO
   }
   if (uso) return { estado: "usado", uso, error: null };
   if (!lote.fechaVencimiento) return { estado: "sin-vencimiento", uso: null, error: null };
-  return { estado: lote.fechaVencimiento <= hoyISO ? "vencido-sin-uso" : "disponible", uso: null, error: null };
+  return { estado: lote.fechaVencimiento < hoyISO ? "vencido-sin-uso" : "disponible", uso: null, error: null };
 }
 
 // Versión en lote de la de arriba, para la primera carga / "Ver más" (varios
