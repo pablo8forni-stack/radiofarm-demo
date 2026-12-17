@@ -4,6 +4,7 @@ import { claseFilaAnulada, claseCampoAnulado, LeyendaAnulado } from "./marcadoAn
 import { fmtFechaHora, textoConformidad } from "./actasFormatoImpresion.js";
 import { estadoMibgLote } from "../../helpers/mibgLote.js";
 import { etiquetaMoleculaLutecioDeLote } from "../../constants/moleculaLutecio.js";
+import { fmtF } from "../../helpers/formato.js";
 
 // Una fila por lote de Lutecio-177 LLEGADO dentro del mes elegido (filtro
 // por fecha de llegada, ver lotesDelMes en helpers/mibgLote.js). Un lote
@@ -59,7 +60,7 @@ export function ImprimibleLibro4Lutecio({ lotes, anulaciones, usoPorLoteId, sede
                 <td className={`py-1 pr-1 ${campo}`}>{l.proveedor}</td>
                 <td className={`py-1 pr-1 ${campo}`}>{l.actividadCalibrada} mCi</td>
                 <td className={`py-1 pr-1 ${campo}`}>{l.volumen} mL</td>
-                <td className={`py-1 pr-1 ${campo}`}>{l.fechaVencimiento}</td>
+                <td className={`py-1 pr-1 ${campo}`}>{fmtF(l.fechaVencimiento)}</td>
                 <td className={`py-1 pr-1 ${campo}`}>{textoConformidad(l)}</td>
                 <td className="py-1 pr-1">{loteAnulado ? <LeyendaAnulado motivo={anulaciones.get(l.id).motivo} /> : estado}</td>
                 <td className="py-1 pr-1">

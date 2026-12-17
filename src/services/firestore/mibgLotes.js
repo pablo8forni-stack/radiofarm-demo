@@ -118,6 +118,28 @@ export async function usoActivoDeLote(loteId, { prefijo, anulaciones, onLectura 
   return null;
 }
 
+// Criterio dual de vencimiento (17/12) -- compartida por estadoPorLoteDosisUnica
+// y estadoDeUnLoteListado, para no repetir la misma rama en los dos lados.
+// Con fechaHoraVencimiento (Timestamp, sólo Lutecio-177 desde este cambio):
+// comparación EXACTA contra ahoraMs -- "disponible hasta el instante exacto,
+// vencido recién después" (pedido explícito de Pablo), por eso es `>` y no
+// `>=`. toMillis() si llega como Timestamp real de Firestore (listener en
+// vivo); new Date(...).getTime() si llega como Date/string (tests, lotesPorSede
+// con data() sin convertir) -- mismo patrón defensivo que fmtTs (helpers/
+// formato.js). Sin el campo (MIBG, o un lote de Lutecio-177 de antes de este
+// cambio): cae al criterio de fecha calendario del parche de anoche
+// (fechaVencimiento < hoyISO) -- ver ese comentario largo, más abajo, para
+// el porqué de ese corte.
+function loteVencido(lote, { hoyISO, ahoraMs }) {
+  if (lote.fechaHoraVencimiento) {
+    const ms = typeof lote.fechaHoraVencimiento?.toMillis === "function"
+      ? lote.fechaHoraVencimiento.toMillis()
+      : new Date(lote.fechaHoraVencimiento).getTime();
+    return ahoraMs > ms;
+  }
+  return lote.fechaVencimiento < hoyISO;
+}
+
 // Estado real de CADA lote de dosis única (MIBG o Lutecio-177) -- "anulado"/
 // "sin-vencimiento"/"vencido" se resuelven LOCALMENTE primero, sin ninguna
 // lectura (anulaciones y fechaVencimiento ya están en memoria) -- sólo los
@@ -128,33 +150,34 @@ export async function usoActivoDeLote(loteId, { prefijo, anulaciones, onLectura 
 //
 // hoyISO: STRING "YYYY-MM-DD" de fecha LOCAL (ver hoy(), helpers/formato.js
 // -- nunca toISOString(), que convierte a UTC antes de recortar y corre el
-// día después de las 21:00 en Argentina). Lo arma el llamador (nunca
-// `new Date()` acá adentro) para que esta función sea pura en el tiempo:
+// día después de las 21:00 en Argentina). ahoraMs: Date.now() del llamador
+// (17/12, hora real de vencimiento -- ver fechaHoraVencimientoLutecioValida
+// en firestore.rules). Los dos llegan como parámetro (nunca `new Date()`/
+// `Date.now()` acá adentro) para que esta función sea pura en el tiempo:
 // testeable sin pisar el reloj del sistema.
 //
-// Vencido = a partir del día SIGUIENTE al EXP (parche 17/12, reemplaza la
-// decisión del 4/11 de cortar el mismo día): fechaVencimiento sólo guarda la
-// fecha calendario, nunca la hora real de vencimiento (el form de carga es
-// un <input type="date">), así que cortar el mismo día (`<= hoyISO`) daba
-// lotes "vencidos" desde las 00:00 del día del EXP aunque venzan recién a la
-// tarde -- bloqueaba administrar una dosis real con horas de margen todavía.
-// Por eso la comparación es `< hoyISO`: el lote sigue disponible las 24hs del
-// día de su fechaVencimiento, y pasa a vencido recién al día siguiente. Esto
-// es un parche consciente, no la solución completa -- la solución completa
-// (capturar la hora real de vencimiento) queda pendiente para otra sesión.
+// Criterio DUAL (17/12): si el lote tiene fechaHoraVencimiento (Timestamp,
+// sólo Lutecio-177, desde este cambio), se compara con precisión exacta
+// contra ahoraMs vía loteVencido() -- disponible hasta el instante exacto
+// de vencimiento, vencido recién después. Si NO lo tiene (MIBG, o cualquier
+// lote de Lutecio-177 cargado ANTES de este cambio), se cae al criterio de
+// fecha calendario del parche de anoche: Vencido = a partir del día
+// SIGUIENTE al EXP (fechaVencimiento < hoyISO) -- ver loteVencido() más
+// abajo para el porqué (fechaVencimiento sólo guarda el día, nunca la
+// hora real).
 //
 // "no-verificable": usoActivoDeLote puede rechazar con permission-denied
 // real si sedeAuditando (admin) no coincide con la sede de la acta de uso
 // -- confirmado contra el emulador real, no inferido (ver transacciones.
 // test.mjs). FALLA CERRADO a propósito: ese lote NUNCA cae en "disponible"
 // por default, se marca aparte para que el llamador avise, no lo oferte.
-export async function estadoPorLoteDosisUnica(lotes, { anulaciones, prefijo, hoyISO }) {
+export async function estadoPorLoteDosisUnica(lotes, { anulaciones, prefijo, hoyISO, ahoraMs }) {
   const estadoPorLoteId = new Map();
   const porVerificarUso = [];
   for (const l of lotes) {
     if (anulaciones.has(l.id)) { estadoPorLoteId.set(l.id, { estado: "anulado", uso: null, error: null }); continue; }
     if (!l.fechaVencimiento) { estadoPorLoteId.set(l.id, { estado: "sin-vencimiento", uso: null, error: null }); continue; }
-    if (l.fechaVencimiento < hoyISO) { estadoPorLoteId.set(l.id, { estado: "vencido", uso: null, error: null }); continue; }
+    if (loteVencido(l, { hoyISO, ahoraMs })) { estadoPorLoteId.set(l.id, { estado: "vencido", uso: null, error: null }); continue; }
     porVerificarUso.push(l);
   }
 
@@ -179,8 +202,8 @@ export function disponiblesDesdeEstadoPorLote(lotes, estadoPorLoteId) {
 // Helper de conveniencia para quien sólo necesita la lista de disponibles
 // (TabPacientes.jsx, picker de administrar). Una sola corrida de lecturas
 // puntuales por llamada -- nunca dos.
-export async function lotesDisponiblesParaAdministrar(lotes, { anulaciones, prefijo, hoyISO }) {
-  const estadoPorLoteId = await estadoPorLoteDosisUnica(lotes, { anulaciones, prefijo, hoyISO });
+export async function lotesDisponiblesParaAdministrar(lotes, { anulaciones, prefijo, hoyISO, ahoraMs }) {
+  const estadoPorLoteId = await estadoPorLoteDosisUnica(lotes, { anulaciones, prefijo, hoyISO, ahoraMs });
   return {
     disponibles: disponiblesDesdeEstadoPorLote(lotes, estadoPorLoteId),
     sinVencimiento: lotes.filter((l) => estadoPorLoteId.get(l.id)?.estado === "sin-vencimiento"),
@@ -207,10 +230,11 @@ export async function lotesDisponiblesParaAdministrar(lotes, { anulaciones, pref
 // Resuelve el estado de UN lote para el listado. Reutiliza usoActivoDeLote
 // tal cual (misma función que ya usan el picker del paso 5 y la impresión de
 // Libro 4) -- ninguna lectura nueva distinta de las que ya existían.
-// hoyISO llega como parámetro (nunca `hoy()` adentro), mismo criterio que ya
-// usa estadoPorLoteDosisUnica -- quien la llama (useEstadoListadoLotes) es
+// hoyISO/ahoraMs llegan como parámetro (nunca `hoy()`/`Date.now()` adentro),
+// mismo criterio dual (17/12) que ya usa estadoPorLoteDosisUnica (ver
+// loteVencido() más arriba) -- quien la llama (useEstadoListadoLotes) es
 // quien decide "ahora", esta función queda pura en el tiempo.
-export async function estadoDeUnLoteListado(lote, { anulaciones, prefijo, hoyISO, onLectura }) {
+export async function estadoDeUnLoteListado(lote, { anulaciones, prefijo, hoyISO, ahoraMs, onLectura }) {
   if (anulaciones.has(lote.id)) return { estado: "anulado", uso: null, error: null };
   let uso;
   try {
@@ -220,15 +244,15 @@ export async function estadoDeUnLoteListado(lote, { anulaciones, prefijo, hoyISO
   }
   if (uso) return { estado: "usado", uso, error: null };
   if (!lote.fechaVencimiento) return { estado: "sin-vencimiento", uso: null, error: null };
-  return { estado: lote.fechaVencimiento < hoyISO ? "vencido-sin-uso" : "disponible", uso: null, error: null };
+  return { estado: loteVencido(lote, { hoyISO, ahoraMs }) ? "vencido-sin-uso" : "disponible", uso: null, error: null };
 }
 
 // Versión en lote de la de arriba, para la primera carga / "Ver más" (varios
 // lotes nuevos a la vez). Promise.allSettled -- un error de programación en
 // un lote puntual (no absorbido ya por el try/catch de arriba) no tira abajo
 // la corrida completa de los demás, mismo criterio que estadoPorLoteDosisUnica.
-export async function estadoListadoLoteDosisUnica(lotes, { anulaciones, prefijo, hoyISO, onLectura }) {
-  const resultados = await Promise.allSettled(lotes.map((l) => estadoDeUnLoteListado(l, { anulaciones, prefijo, hoyISO, onLectura })));
+export async function estadoListadoLoteDosisUnica(lotes, { anulaciones, prefijo, hoyISO, ahoraMs, onLectura }) {
+  const resultados = await Promise.allSettled(lotes.map((l) => estadoDeUnLoteListado(l, { anulaciones, prefijo, hoyISO, ahoraMs, onLectura })));
   const mapa = new Map();
   lotes.forEach((l, i) => {
     const r = resultados[i];

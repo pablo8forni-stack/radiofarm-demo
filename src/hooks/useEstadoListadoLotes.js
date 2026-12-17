@@ -69,7 +69,7 @@ export function useEstadoListadoLotes(lotesVisibles, { anulaciones, prefijo, ids
       return copia;
     });
 
-    const resultados = await estadoListadoLoteDosisUnica(lotesAVerificar, { anulaciones, prefijo, hoyISO: hoy() });
+    const resultados = await estadoListadoLoteDosisUnica(lotesAVerificar, { anulaciones, prefijo, hoyISO: hoy(), ahoraMs: Date.now() });
 
     if (miGeneracion !== generacionRef.current) return; // todo el scope cambió mientras esto estaba en vuelo -- se descarta entero
     setEstadoPorLote((prev) => {

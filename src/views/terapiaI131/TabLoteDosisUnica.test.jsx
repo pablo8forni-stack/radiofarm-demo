@@ -62,6 +62,15 @@ async function completarCamposComunes(user) {
   if (labelMolecula) {
     await user.selectOptions(labelMolecula.nextElementSibling, "DOTATATE");
   }
+  // Fecha/hora de vencimiento (17/12, sólo Lutecio-177, ver
+  // fechaHoraVencimientoFalta/TabLoteDosisUnica.jsx): mismo criterio que
+  // Molécula arriba -- el input sólo existe cuando isotopoId ===
+  // "lutecio177". Posterior a "2026-11-01T10:00" (fecha/hora de calibración
+  // tipeada arriba en este mismo helper).
+  const labelFechaHoraVencimiento = screen.queryByText("Fecha/hora de vencimiento", { selector: "label" });
+  if (labelFechaHoraVencimiento) {
+    await user.type(labelFechaHoraVencimiento.nextElementSibling, "2027-01-01T10:00");
+  }
 }
 
 function botonGuardar() {
@@ -174,6 +183,7 @@ describe("TabLoteDosisUnica -- Molécula (16/12, sólo Lutecio-177, ver constant
     await user.type(labelInput("Volumen (mL)"), "10");
     await user.type(labelInput("Fecha/hora de calibración"), "2026-11-01T10:00");
     await user.type(labelInput("Fecha de vencimiento"), "2027-01-01");
+    await user.type(labelInput("Fecha/hora de vencimiento"), "2027-01-01T10:00");
     await user.click(screen.getByRole("button", { name: "Sí, conforme" }));
 
     expect(botonGuardar().disabled).toBe(true);
@@ -225,6 +235,86 @@ describe("TabLoteDosisUnica -- Molécula (16/12, sólo Lutecio-177, ver constant
     expect(addMibgLote).toHaveBeenCalledTimes(1);
     const payload = addMibgLote.mock.calls[0][0];
     expect("molecula" in payload).toBe(false);
+  });
+});
+
+describe("TabLoteDosisUnica -- Fecha/hora de vencimiento (17/12, sólo Lutecio-177)", () => {
+  test("MIBG: el input Fecha/hora de vencimiento no aparece", async () => {
+    const user = userEvent.setup();
+    render(<TabLoteDosisUnica catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} isotopoId="mibg" titulo="MIBG" descripcion="" placeholderLote="123-45678" />);
+    await user.click(screen.getByRole("button", { name: "+ Registrar lote nuevo" }));
+    expect(screen.queryByText("Fecha/hora de vencimiento", { selector: "label" })).toBeNull();
+  });
+
+  test("Lutecio-177: 'Guardar lote' queda deshabilitado sin Fecha/hora de vencimiento, se habilita al completarla (posterior a la calibración)", async () => {
+    const user = userEvent.setup();
+    render(<TabLoteDosisUnica catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} isotopoId="lutecio177" titulo="Lutecio-177" descripcion="" placeholderLote="LPS..." />);
+    await user.click(screen.getByRole("button", { name: "+ Registrar lote nuevo" }));
+    await user.type(labelInput("N° de lote"), "LPS261101E-25");
+    await user.type(labelInput("Proveedor"), "Tecnonuclear");
+    await user.type(labelInput("Actividad calibrada (mCi)"), "150");
+    await user.type(labelInput("Volumen (mL)"), "10");
+    await user.type(labelInput("Fecha/hora de calibración"), "2026-11-01T10:00");
+    await user.type(labelInput("Fecha de vencimiento"), "2027-01-01");
+    await user.click(screen.getByRole("button", { name: "Sí, conforme" }));
+    await user.selectOptions(labelInput("Molécula"), "DOTATATE");
+
+    expect(botonGuardar().disabled).toBe(true);
+
+    await user.type(labelInput("Fecha/hora de vencimiento"), "2027-01-01T10:00");
+    expect(botonGuardar().disabled).toBe(false);
+  });
+
+  test("Lutecio-177: Fecha/hora de vencimiento ANTERIOR a la calibración -- deshabilita y avisa", async () => {
+    const user = userEvent.setup();
+    render(<TabLoteDosisUnica catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} isotopoId="lutecio177" titulo="Lutecio-177" descripcion="" placeholderLote="LPS..." />);
+    await user.click(screen.getByRole("button", { name: "+ Registrar lote nuevo" }));
+    await completarCamposComunes(user); // calibración: 2026-11-01T10:00
+    await reemplazar(user, labelInput("Fecha/hora de vencimiento"), "2026-10-01T10:00"); // anterior
+
+    expect(botonGuardar().disabled).toBe(true);
+    expect(screen.getByText(/fecha\/hora de vencimiento tiene que ser posterior a la fecha\/hora de calibración/i)).toBeTruthy();
+  });
+
+  test("Lutecio-177: Fecha/hora de vencimiento IGUAL a la calibración -- deshabilita y avisa (tiene que ser estrictamente posterior)", async () => {
+    const user = userEvent.setup();
+    render(<TabLoteDosisUnica catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} isotopoId="lutecio177" titulo="Lutecio-177" descripcion="" placeholderLote="LPS..." />);
+    await user.click(screen.getByRole("button", { name: "+ Registrar lote nuevo" }));
+    await completarCamposComunes(user); // calibración: 2026-11-01T10:00
+    await reemplazar(user, labelInput("Fecha/hora de vencimiento"), "2026-11-01T10:00"); // igual
+
+    expect(botonGuardar().disabled).toBe(true);
+    expect(screen.getByText(/fecha\/hora de vencimiento tiene que ser posterior a la fecha\/hora de calibración/i)).toBeTruthy();
+  });
+
+  test("Lutecio-177: payload incluye fechaHoraVencimiento como Date, posterior a fechaHoraCalibracion", async () => {
+    const { addMibgLote } = await import("../../services/firestore/mibgLotes.js");
+    addMibgLote.mockClear();
+    const user = userEvent.setup();
+    render(<TabLoteDosisUnica catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} isotopoId="lutecio177" titulo="Lutecio-177" descripcion="" placeholderLote="LPS..." />);
+    await user.click(screen.getByRole("button", { name: "+ Registrar lote nuevo" }));
+    await completarCamposComunes(user);
+    await user.click(botonGuardar());
+
+    expect(addMibgLote).toHaveBeenCalledTimes(1);
+    const payload = addMibgLote.mock.calls[0][0];
+    expect(payload.fechaHoraVencimiento).toBeInstanceOf(Date);
+    expect(payload.fechaHoraCalibracion).toBeInstanceOf(Date);
+    expect(payload.fechaHoraVencimiento.getTime()).toBeGreaterThan(payload.fechaHoraCalibracion.getTime());
+  });
+
+  test("MIBG: el payload nunca incluye fechaHoraVencimiento", async () => {
+    const { addMibgLote } = await import("../../services/firestore/mibgLotes.js");
+    addMibgLote.mockClear();
+    const user = userEvent.setup();
+    render(<TabLoteDosisUnica catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} isotopoId="mibg" titulo="MIBG" descripcion="" placeholderLote="123-45678" />);
+    await user.click(screen.getByRole("button", { name: "+ Registrar lote nuevo" }));
+    await completarCamposComunes(user);
+    await user.click(botonGuardar());
+
+    expect(addMibgLote).toHaveBeenCalledTimes(1);
+    const payload = addMibgLote.mock.calls[0][0];
+    expect("fechaHoraVencimiento" in payload).toBe(false);
   });
 });
 
@@ -289,6 +379,7 @@ describe("TabLoteDosisUnica -- payload real que recibe addMibgLote", () => {
     await user.type(labelInput("Volumen (mL)"), "10");
     await user.type(labelInput("Fecha/hora de calibración"), "2026-11-01T10:00");
     await user.type(labelInput("Fecha de vencimiento"), "2027-01-01");
+    await user.type(labelInput("Fecha/hora de vencimiento"), "2027-01-01T10:00");
     await user.click(screen.getByRole("button", { name: "Sí, conforme" }));
     await user.selectOptions(labelInput("Molécula"), "DOTATATE");
     await user.type(labelInput("N° de vial (opcional)"), "5");
@@ -300,6 +391,8 @@ describe("TabLoteDosisUnica -- payload real que recibe addMibgLote", () => {
     expect(payload.numeroVial).toBe(5);
     expect(typeof payload.numeroVial).toBe("number");
     expect(payload.molecula).toBe("DOTATATE");
+    expect(payload.fechaHoraVencimiento).toBeInstanceOf(Date);
+    expect(payload.fechaHoraVencimiento.getTime()).toBeGreaterThan(payload.fechaHoraCalibracion.getTime());
   });
 
   test("MIBG sin N° de vial: el payload NO incluye numeroVial", async () => {
@@ -507,6 +600,7 @@ describe("TabLoteDosisUnica -- aviso de calibración futura (no bloqueante)", ()
     await user.type(labelInput("Volumen (mL)"), "10");
     await user.type(labelInput("Fecha/hora de calibración"), futura);
     await user.type(labelInput("Fecha de vencimiento"), "2027-01-01");
+    await user.type(labelInput("Fecha/hora de vencimiento"), "2027-01-01T10:00");
     await user.click(screen.getByRole("button", { name: "Sí, conforme" }));
     await user.selectOptions(labelInput("Molécula"), "DOTATATE");
     await user.type(labelInput("N° de vial (opcional)"), "5");

@@ -246,7 +246,7 @@ test("Lutecio-177: técnico (no admin) SÍ puede administrar un lote recién lle
   await loguearComo(PERSONAS.tecnicoA); // sede central == SEDE_A
   const numeroLote = `TEST-LU-${Date.now()}`;
   const loteRef = await addMibgLote({
-    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE",
+    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE", fechaHoraVencimiento: new Date(Date.now() + 24 * 60 * 60 * 1000),
     numeroLote, proveedor: "Proveedor Test",
     actividadCalibrada: 150, volumen: 10, fechaHoraCalibracion: new Date(),
     fechaVencimiento: "2027-06-01", conformidad: true,
@@ -402,7 +402,7 @@ test("Lutecio-177: CON pacienteDni, el marcador fichasUsadas lo tiene", async ()
   await loguearComo(PERSONAS.tecnicoA);
   const numeroLote = `TEST-LU-DNI-${Date.now()}`;
   const loteRef = await addMibgLote({
-    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE",
+    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE", fechaHoraVencimiento: new Date(Date.now() + 24 * 60 * 60 * 1000),
     numeroLote, proveedor: "Proveedor Test",
     actividadCalibrada: 150, volumen: 10, fechaHoraCalibracion: new Date(),
     fechaVencimiento: "2027-06-01", conformidad: true,
@@ -425,7 +425,7 @@ test("Lutecio-177: SIN pacienteDni (cliente viejo), el marcador se crea igual", 
   await loguearComo(PERSONAS.tecnicoA);
   const numeroLote = `TEST-LU-SINDNI-${Date.now()}`;
   const loteRef = await addMibgLote({
-    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE",
+    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE", fechaHoraVencimiento: new Date(Date.now() + 24 * 60 * 60 * 1000),
     numeroLote, proveedor: "Proveedor Test",
     actividadCalibrada: 150, volumen: 10, fechaHoraCalibracion: new Date(),
     fechaVencimiento: "2027-06-01", conformidad: true,
@@ -455,7 +455,7 @@ test("usoActivoDeLote: encuentra la administración real de un lote, sin acotar 
   await loguearComo(PERSONAS.tecnicoA);
   const numeroLote = `TEST-LU-USO-${Date.now()}`;
   const loteRef = await addMibgLote({
-    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE",
+    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE", fechaHoraVencimiento: new Date(Date.now() + 24 * 60 * 60 * 1000),
     numeroLote, proveedor: "Proveedor Test",
     actividadCalibrada: 150, volumen: 10, fechaHoraCalibracion: new Date(),
     fechaVencimiento: "2027-06-01", conformidad: true,
@@ -480,7 +480,7 @@ test("usoActivoDeLote: encuentra la administración real de un lote, sin acotar 
 test("usoActivoDeLote: lote sin administración -- null (disponible)", async () => {
   await loguearComo(PERSONAS.tecnicoA);
   const loteRef = await addMibgLote({
-    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE",
+    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE", fechaHoraVencimiento: new Date(Date.now() + 24 * 60 * 60 * 1000),
     numeroLote: `TEST-LU-SINUSO-${Date.now()}`, proveedor: "Proveedor Test",
     actividadCalibrada: 150, volumen: 10, fechaHoraCalibracion: new Date(),
     fechaVencimiento: "2027-06-01", conformidad: true,
@@ -501,7 +501,7 @@ test("usoActivoDeLote: uso ANULADO -- excluido, vuelve a estar disponible", asyn
   await loguearComo(PERSONAS.tecnicoA);
   const numeroLote = `TEST-LU-ANULADO-${Date.now()}`;
   const loteRef = await addMibgLote({
-    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE",
+    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE", fechaHoraVencimiento: new Date(Date.now() + 24 * 60 * 60 * 1000),
     numeroLote, proveedor: "Proveedor Test",
     actividadCalibrada: 150, volumen: 10, fechaHoraCalibracion: new Date(),
     fechaVencimiento: "2027-06-01", conformidad: true,
@@ -546,7 +546,7 @@ test("usoActivoDeLote: flujo de corrección -- anular intento 1 y administrar in
   await loguearComo(PERSONAS.tecnicoA);
   const numeroLote = `TEST-LU-CORRECCION-${Date.now()}`;
   const loteRef = await addMibgLote({
-    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE",
+    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE", fechaHoraVencimiento: new Date(Date.now() + 24 * 60 * 60 * 1000),
     numeroLote, proveedor: "Proveedor Test",
     actividadCalibrada: 150, volumen: 10, fechaHoraCalibracion: new Date(),
     fechaVencimiento: "2027-06-01", conformidad: true,
@@ -597,7 +597,7 @@ test("Libro 4 -- pipeline real: lote de este mes con uso activo sale 'usado', co
   await loguearComo(PERSONAS.tecnicoA);
   const numeroLote = `TEST-LU-PIPELINE-${Date.now()}`;
   const loteRef = await addMibgLote({
-    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE",
+    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE", fechaHoraVencimiento: new Date(Date.now() + 24 * 60 * 60 * 1000),
     numeroLote, proveedor: "Proveedor Test",
     actividadCalibrada: 150, volumen: 10, fechaHoraCalibracion: new Date(),
     fechaVencimiento: "2027-06-01", conformidad: true,
@@ -652,7 +652,7 @@ test("estadoPorLoteDosisUnica: lote usado + 160 actas 'paciente' MÁS NUEVAS -- 
   await loguearComo(PERSONAS.tecnicoA);
   const numeroLote = `SELECTOR150-${Date.now()}`;
   const loteRef = await addMibgLote({
-    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE",
+    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE", fechaHoraVencimiento: new Date(Date.now() + 24 * 60 * 60 * 1000),
     numeroLote, proveedor: "Tecnonuclear", actividadCalibrada: 150, volumen: 10,
     fechaHoraCalibracion: new Date(), fechaVencimiento: "2027-06-01", conformidad: true,
     usuarioNombre: PERSONAS.tecnicoA.nombre, usuarioEmail: PERSONAS.tecnicoA.email, observacion: "",
@@ -687,7 +687,7 @@ test("estadoPorLoteDosisUnica: uso ANULADO -- el lote reaparece como disponible 
   await loguearComo(PERSONAS.tecnicoA);
   const numeroLote = `SELECTOR-ANULUSO-${Date.now()}`;
   const loteRef = await addMibgLote({
-    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE",
+    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE", fechaHoraVencimiento: new Date(Date.now() + 24 * 60 * 60 * 1000),
     numeroLote, proveedor: "Tecnonuclear", actividadCalibrada: 150, volumen: 10,
     fechaHoraCalibracion: new Date(), fechaVencimiento: "2027-06-01", conformidad: true,
     usuarioNombre: PERSONAS.tecnicoA.nombre, usuarioEmail: PERSONAS.tecnicoA.email, observacion: "",
@@ -715,7 +715,7 @@ test("estadoPorLoteDosisUnica: lote ANULADO (no la administración) -- nunca dis
   await loguearComo(PERSONAS.tecnicoA);
   const numeroLote = `SELECTOR-ANULOTE-${Date.now()}`;
   const loteRef = await addMibgLote({
-    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE",
+    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE", fechaHoraVencimiento: new Date(Date.now() + 24 * 60 * 60 * 1000),
     numeroLote, proveedor: "Tecnonuclear", actividadCalibrada: 150, volumen: 10,
     fechaHoraCalibracion: new Date(), fechaVencimiento: "2027-06-01", conformidad: true,
     usuarioNombre: PERSONAS.tecnicoA.nombre, usuarioEmail: PERSONAS.tecnicoA.email, observacion: "",
@@ -748,6 +748,53 @@ test("estadoPorLoteDosisUnica: vencido RECIÉN desde el día SIGUIENTE al EXP (p
   assert.equal(estado.get("vence-hoy").estado, "disponible", "caso real de esta noche: vence HOY mismo -- sigue disponible durante todo el día calendario del EXP");
   assert.equal(estado.get("vence-mañana").estado, "disponible");
   assert.equal(estado.get("vencio-ayer").estado, "vencido", "venció AYER -- recién ahí pasa a vencido");
+});
+
+// Criterio DUAL (17/12, loteVencido() en mibgLotes.js) -- con
+// fechaHoraVencimiento presente, la comparación es EXACTA contra ahoraMs,
+// no por día calendario: un lote puede venir "disponible" el mismo día del
+// EXP si todavía falta para la hora exacta (aunque fechaVencimiento como
+// string diga que "ya es hoy"), y "vencido" el MISMO día si la hora exacta
+// ya pasó -- a diferencia del criterio de fecha-sola (parche de arriba), que
+// nunca distingue horas dentro del mismo día.
+test("estadoPorLoteDosisUnica: criterio dual -- CON fechaHoraVencimiento, compara con precisión exacta contra ahoraMs (no por día calendario)", async () => {
+  const anulaciones = new Map();
+  const ahoraMs = Date.now();
+  const hoyISO = hoy();
+
+  const estado = await estadoPorLoteDosisUnica(
+    [
+      // Vence dentro de 1hs -- "hoy" en fechaVencimiento (string), pero
+      // todavía disponible por hora exacta.
+      { id: "vence-en-1h", fechaVencimiento: hoyISO, fechaHoraVencimiento: new Date(ahoraMs + 60 * 60 * 1000) },
+      // Venció hace 1hs -- MISMO día calendario (fechaVencimiento == hoyISO
+      // también), pero ya vencido por hora exacta. Sin el campo nuevo, el
+      // criterio de fecha-sola lo hubiera dado "disponible" (mismo día).
+      { id: "vencio-hace-1h", fechaVencimiento: hoyISO, fechaHoraVencimiento: new Date(ahoraMs - 60 * 60 * 1000) },
+      // Vence en EXACTAMENTE ahoraMs -- todavía disponible (estrictamente
+      // "vencido" es sólo DESPUÉS del instante exacto, nunca en él).
+      { id: "vence-ahora-mismo", fechaVencimiento: hoyISO, fechaHoraVencimiento: new Date(ahoraMs) },
+    ],
+    { anulaciones, prefijo: "lote_", hoyISO, ahoraMs }
+  );
+  assert.equal(estado.get("vence-en-1h").estado, "disponible");
+  assert.equal(estado.get("vencio-hace-1h").estado, "vencido", "con fechaHoraVencimiento, la hora exacta manda -- no el día calendario");
+  assert.equal(estado.get("vence-ahora-mismo").estado, "disponible", "disponible HASTA el instante exacto, vencido recién después");
+});
+
+test("estadoPorLoteDosisUnica: criterio dual -- SIN fechaHoraVencimiento (MIBG, o Lutecio-177 de antes de este cambio), cae al criterio de fecha calendario", async () => {
+  const anulaciones = new Map();
+  const ahoraMs = Date.now();
+  const hoyISO = hoy();
+
+  // Mismo lote de siempre (MIBG, o un Lutecio-177 viejo) -- sin
+  // fechaHoraVencimiento, aunque ahoraMs ya haya pasado la medianoche de
+  // hoy, sigue "disponible" hasta el día siguiente (criterio de anoche).
+  const estado = await estadoPorLoteDosisUnica(
+    [{ id: "sin-hora", fechaVencimiento: hoyISO }],
+    { anulaciones, prefijo: "lote_", hoyISO, ahoraMs }
+  );
+  assert.equal(estado.get("sin-hora").estado, "disponible");
 });
 
 // fechaVencimiento es OBLIGATORIO en firestore.rules#mibgLoteValido (ningún
@@ -785,7 +832,7 @@ test("estadoPorLoteDosisUnica: sede ajena -- un lote de OTRA sede nunca llega a 
   await loguearComo(PERSONAS.tecnicoB); // SEDE_B
   const numeroLoteB = `SELECTOR-SEDEB-${Date.now()}`;
   await addMibgLote({
-    sedeId: SEDE_B, sedeNombre: "C. Gamma Hospital Italiano", isotopoId: "lutecio177", molecula: "DOTATATE",
+    sedeId: SEDE_B, sedeNombre: "C. Gamma Hospital Italiano", isotopoId: "lutecio177", molecula: "DOTATATE", fechaHoraVencimiento: new Date(Date.now() + 24 * 60 * 60 * 1000),
     numeroLote: numeroLoteB, proveedor: "Tecnonuclear", actividadCalibrada: 150, volumen: 10,
     fechaHoraCalibracion: new Date(), fechaVencimiento: "2027-06-01", conformidad: true,
     usuarioNombre: PERSONAS.tecnicoB.nombre, usuarioEmail: PERSONAS.tecnicoB.email, observacion: "",
@@ -794,7 +841,7 @@ test("estadoPorLoteDosisUnica: sede ajena -- un lote de OTRA sede nunca llega a 
   await loguearComo(PERSONAS.tecnicoA); // SEDE_A
   const numeroLoteA = `SELECTOR-SEDEA-${Date.now()}`;
   const loteARef = await addMibgLote({
-    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE",
+    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE", fechaHoraVencimiento: new Date(Date.now() + 24 * 60 * 60 * 1000),
     numeroLote: numeroLoteA, proveedor: "Tecnonuclear", actividadCalibrada: 150, volumen: 10,
     fechaHoraCalibracion: new Date(), fechaVencimiento: "2027-06-01", conformidad: true,
     usuarioNombre: PERSONAS.tecnicoA.nombre, usuarioEmail: PERSONAS.tecnicoA.email, observacion: "",
@@ -851,7 +898,7 @@ test("estadoPorLoteDosisUnica: admin con sedeAuditando en OTRA sede -- el lote q
   await loguearComo(PERSONAS.tecnicoA); // SEDE_A
   const numeroLote = `SELECTOR-NOVERIF-${Date.now()}`;
   const loteRef = await addMibgLote({
-    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE",
+    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE", fechaHoraVencimiento: new Date(Date.now() + 24 * 60 * 60 * 1000),
     numeroLote, proveedor: "Tecnonuclear", actividadCalibrada: 150, volumen: 10,
     fechaHoraCalibracion: new Date(), fechaVencimiento: "2027-06-01", conformidad: true,
     usuarioNombre: PERSONAS.tecnicoA.nombre, usuarioEmail: PERSONAS.tecnicoA.email, observacion: "",
@@ -895,7 +942,7 @@ test("TÉCNICO (no admin): lote disponible (nunca usado) -- 'disponible', leído
   await loguearComo(PERSONAS.tecnicoA);
   const numeroLote = `TECNICO-DISPONIBLE-${Date.now()}`;
   const loteRef = await addMibgLote({
-    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE",
+    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE", fechaHoraVencimiento: new Date(Date.now() + 24 * 60 * 60 * 1000),
     numeroLote, proveedor: "Tecnonuclear", actividadCalibrada: 150, volumen: 10,
     fechaHoraCalibracion: new Date(), fechaVencimiento: "2027-06-01", conformidad: true,
     usuarioNombre: PERSONAS.tecnicoA.nombre, usuarioEmail: PERSONAS.tecnicoA.email, observacion: "",
@@ -911,7 +958,7 @@ test("TÉCNICO (no admin): lote usado -- 'usado' con el uso real, leído loguead
   await loguearComo(PERSONAS.tecnicoA);
   const numeroLote = `TECNICO-USADO-${Date.now()}`;
   const loteRef = await addMibgLote({
-    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE",
+    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE", fechaHoraVencimiento: new Date(Date.now() + 24 * 60 * 60 * 1000),
     numeroLote, proveedor: "Tecnonuclear", actividadCalibrada: 150, volumen: 10,
     fechaHoraCalibracion: new Date(), fechaVencimiento: "2027-06-01", conformidad: true,
     usuarioNombre: PERSONAS.tecnicoA.nombre, usuarioEmail: PERSONAS.tecnicoA.email, observacion: "",
@@ -936,7 +983,7 @@ test("TÉCNICO (no admin): uso ANULADO (por admin) -- el técnico lo vuelve a ve
   await loguearComo(PERSONAS.tecnicoA);
   const numeroLote = `TECNICO-USOANUL-${Date.now()}`;
   const loteRef = await addMibgLote({
-    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE",
+    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE", fechaHoraVencimiento: new Date(Date.now() + 24 * 60 * 60 * 1000),
     numeroLote, proveedor: "Tecnonuclear", actividadCalibrada: 150, volumen: 10,
     fechaHoraCalibracion: new Date(), fechaVencimiento: "2027-06-01", conformidad: true,
     usuarioNombre: PERSONAS.tecnicoA.nombre, usuarioEmail: PERSONAS.tecnicoA.email, observacion: "",
@@ -971,7 +1018,7 @@ test("TÉCNICO (no admin): lote ANULADO (por admin) -- el técnico lo ve 'anulad
   await loguearComo(PERSONAS.tecnicoA);
   const numeroLote = `TECNICO-LOTEANUL-${Date.now()}`;
   const loteRef = await addMibgLote({
-    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE",
+    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE", fechaHoraVencimiento: new Date(Date.now() + 24 * 60 * 60 * 1000),
     numeroLote, proveedor: "Tecnonuclear", actividadCalibrada: 150, volumen: 10,
     fechaHoraCalibracion: new Date(), fechaVencimiento: "2027-06-01", conformidad: true,
     usuarioNombre: PERSONAS.tecnicoA.nombre, usuarioEmail: PERSONAS.tecnicoA.email, observacion: "",
@@ -992,7 +1039,7 @@ test("TÉCNICO (no admin): lote de OTRA sede -- el query de sede lo excluye, Y l
   await loguearComo(PERSONAS.tecnicoB); // SEDE_B
   const numeroLoteB = `TECNICO-SEDEB-${Date.now()}`;
   const loteBRef = await addMibgLote({
-    sedeId: SEDE_B, sedeNombre: "C. Gamma Hospital Italiano", isotopoId: "lutecio177", molecula: "DOTATATE",
+    sedeId: SEDE_B, sedeNombre: "C. Gamma Hospital Italiano", isotopoId: "lutecio177", molecula: "DOTATATE", fechaHoraVencimiento: new Date(Date.now() + 24 * 60 * 60 * 1000),
     numeroLote: numeroLoteB, proveedor: "Tecnonuclear", actividadCalibrada: 150, volumen: 10,
     fechaHoraCalibracion: new Date(), fechaVencimiento: "2027-06-01", conformidad: true,
     usuarioNombre: PERSONAS.tecnicoB.nombre, usuarioEmail: PERSONAS.tecnicoB.email, observacion: "",
@@ -1001,7 +1048,7 @@ test("TÉCNICO (no admin): lote de OTRA sede -- el query de sede lo excluye, Y l
   await loguearComo(PERSONAS.tecnicoA); // SEDE_A
   const numeroLoteA = `TECNICO-SEDEA-${Date.now()}`;
   const loteARef = await addMibgLote({
-    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE",
+    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE", fechaHoraVencimiento: new Date(Date.now() + 24 * 60 * 60 * 1000),
     numeroLote: numeroLoteA, proveedor: "Tecnonuclear", actividadCalibrada: 150, volumen: 10,
     fechaHoraCalibracion: new Date(), fechaVencimiento: "2027-06-01", conformidad: true,
     usuarioNombre: PERSONAS.tecnicoA.nombre, usuarioEmail: PERSONAS.tecnicoA.email, observacion: "",
@@ -1034,7 +1081,7 @@ test("disponiblesDesdeEstadoPorLote / lotesDisponiblesParaAdministrar: orden por
   for (const [sufijo, vencimiento] of [["C", "2027-03-01"], ["A", "2027-01-01"], ["B", "2027-02-01"]]) {
     const numeroLote = `SELECTOR-ORDEN-${sufijo}-${Date.now()}`;
     const loteRef = await addMibgLote({
-      sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE",
+      sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE", fechaHoraVencimiento: new Date(Date.now() + 24 * 60 * 60 * 1000),
       numeroLote, proveedor: "Tecnonuclear", actividadCalibrada: 150, volumen: 10,
       fechaHoraCalibracion: new Date(), fechaVencimiento: vencimiento, conformidad: true,
       usuarioNombre: PERSONAS.tecnicoA.nombre, usuarioEmail: PERSONAS.tecnicoA.email, observacion: "",
@@ -1071,7 +1118,7 @@ test("listenMibgLotes: la primera emisión de un lote recién escrito (todavía 
   // el caché local (la escritura pendiente, previa al ack del servidor),
   // que es justo lo que este test necesita capturar.
   addMibgLote({
-    sedeId: SEDE_A, sedeNombre: NOMBRE_SEDE[SEDE_A], isotopoId: "lutecio177", molecula: "DOTATATE",
+    sedeId: SEDE_A, sedeNombre: NOMBRE_SEDE[SEDE_A], isotopoId: "lutecio177", molecula: "DOTATATE", fechaHoraVencimiento: new Date(Date.now() + 24 * 60 * 60 * 1000),
     numeroLote: loteNum, proveedor: "Prueba", actividadCalibrada: 150, volumen: 10,
     fechaHoraCalibracion: new Date(), fechaVencimiento: "2027-01-01", conformidad: true,
     usuarioNombre: PERSONAS.admin.nombre, usuarioEmail: PERSONAS.admin.email, observacion: "",
@@ -1126,7 +1173,7 @@ test("administrarMibgTransaction: admin con sedeAuditando en OTRA sede -- result
 test("administrarLutecioTransaction: admin con sedeAuditando en OTRA sede -- resultado real contra el emulador", async () => {
   await loguearComo(PERSONAS.admin);
   const loteRef = await addMibgLote({
-    sedeId: SEDE_A, sedeNombre: NOMBRE_SEDE[SEDE_A], isotopoId: "lutecio177", molecula: "DOTATATE",
+    sedeId: SEDE_A, sedeNombre: NOMBRE_SEDE[SEDE_A], isotopoId: "lutecio177", molecula: "DOTATATE", fechaHoraVencimiento: new Date(Date.now() + 24 * 60 * 60 * 1000),
     numeroLote: loteDePrueba(), proveedor: "Prueba", actividadCalibrada: 150, volumen: 10,
     fechaHoraCalibracion: new Date(), fechaVencimiento: "2027-01-01", conformidad: true,
     usuarioNombre: PERSONAS.admin.nombre, usuarioEmail: PERSONAS.admin.email, observacion: "",
@@ -1166,7 +1213,7 @@ test("estadoDeUnLoteListado: lote anulado -- 'anulado', CERO lecturas puntuales"
   await loguearComo(PERSONAS.tecnicoA);
   const numeroLote = `PASO6-ANULADO-${Date.now()}`;
   const loteRef = await addMibgLote({
-    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE",
+    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE", fechaHoraVencimiento: new Date(Date.now() + 24 * 60 * 60 * 1000),
     numeroLote, proveedor: "Tecnonuclear", actividadCalibrada: 150, volumen: 10,
     fechaHoraCalibracion: new Date(), fechaVencimiento: "2020-01-01", conformidad: true,
     usuarioNombre: PERSONAS.tecnicoA.nombre, usuarioEmail: PERSONAS.tecnicoA.email, observacion: "",
@@ -1186,7 +1233,7 @@ test("estadoDeUnLoteListado: usado SIN correcciones -- 'usado' con 1 sola lectur
   await loguearComo(PERSONAS.tecnicoA);
   const numeroLote = `PASO6-USADO1-${Date.now()}`;
   const loteRef = await addMibgLote({
-    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE",
+    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE", fechaHoraVencimiento: new Date(Date.now() + 24 * 60 * 60 * 1000),
     numeroLote, proveedor: "Tecnonuclear", actividadCalibrada: 150, volumen: 10,
     fechaHoraCalibracion: new Date(), fechaVencimiento: "2027-06-01", conformidad: true,
     usuarioNombre: PERSONAS.tecnicoA.nombre, usuarioEmail: PERSONAS.tecnicoA.email, observacion: "",
@@ -1211,7 +1258,7 @@ test("estadoDeUnLoteListado: lote usado Y vencido -- gana 'usado', NUNCA 'vencid
   await loguearComo(PERSONAS.tecnicoA);
   const numeroLote = `PASO6-USADOVENC-${Date.now()}`;
   const loteRef = await addMibgLote({
-    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE",
+    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE", fechaHoraVencimiento: new Date(Date.now() + 24 * 60 * 60 * 1000),
     numeroLote, proveedor: "Tecnonuclear", actividadCalibrada: 150, volumen: 10,
     fechaHoraCalibracion: new Date(), fechaVencimiento: "2020-01-01", conformidad: true,
     usuarioNombre: PERSONAS.tecnicoA.nombre, usuarioEmail: PERSONAS.tecnicoA.email, observacion: "",
@@ -1234,7 +1281,7 @@ test("estadoDeUnLoteListado: lote vencido SIN uso -- 'vencido-sin-uso' (atenció
   await loguearComo(PERSONAS.tecnicoA);
   const numeroLote = `PASO6-VENCSINUSO-${Date.now()}`;
   const loteRef = await addMibgLote({
-    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE",
+    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE", fechaHoraVencimiento: new Date(Date.now() + 24 * 60 * 60 * 1000),
     numeroLote, proveedor: "Tecnonuclear", actividadCalibrada: 150, volumen: 10,
     fechaHoraCalibracion: new Date(), fechaVencimiento: "2020-01-01", conformidad: true,
     usuarioNombre: PERSONAS.tecnicoA.nombre, usuarioEmail: PERSONAS.tecnicoA.email, observacion: "",
@@ -1252,7 +1299,7 @@ test("estadoDeUnLoteListado: lote que vence HOY mismo, sin uso -- sigue 'disponi
   const numeroLote = `PASO6-VENCEHOY-${Date.now()}`;
   const hoyISO = hoy();
   const loteRef = await addMibgLote({
-    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE",
+    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE", fechaHoraVencimiento: new Date(Date.now() + 24 * 60 * 60 * 1000),
     numeroLote, proveedor: "Tecnonuclear", actividadCalibrada: 150, volumen: 10,
     fechaHoraCalibracion: new Date(), fechaVencimiento: hoyISO, conformidad: true,
     usuarioNombre: PERSONAS.tecnicoA.nombre, usuarioEmail: PERSONAS.tecnicoA.email, observacion: "",
@@ -1262,6 +1309,48 @@ test("estadoDeUnLoteListado: lote que vence HOY mismo, sin uso -- sigue 'disponi
   let lecturas = 0;
   const estado = await estadoDeUnLoteListado({ id: loteRef.id, fechaVencimiento: hoyISO }, { anulaciones, prefijo: "lote_", hoyISO, onLectura: () => lecturas++ });
   assert.equal(estado.estado, "disponible", "fechaVencimiento == hoyISO ya NO cuenta como vencido -- recién al día siguiente");
+});
+
+test("estadoDeUnLoteListado: criterio dual -- CON fechaHoraVencimiento ya pasada (venció hace 1h), 'vencido-sin-uso' aunque sea el MISMO día calendario", async () => {
+  await loguearComo(PERSONAS.tecnicoA);
+  const numeroLote = `PASO6-VENCEHORA-${Date.now()}`;
+  const ahoraMs = Date.now();
+  const hoyISO = hoy();
+  const loteRef = await addMibgLote({
+    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE",
+    numeroLote, proveedor: "Tecnonuclear", actividadCalibrada: 150, volumen: 10,
+    fechaHoraCalibracion: new Date(ahoraMs - 2 * 60 * 60 * 1000), fechaVencimiento: hoyISO,
+    fechaHoraVencimiento: new Date(ahoraMs - 60 * 60 * 1000), conformidad: true,
+    usuarioNombre: PERSONAS.tecnicoA.nombre, usuarioEmail: PERSONAS.tecnicoA.email, observacion: "",
+  });
+
+  const anulaciones = await anulacionesComoMapa(SEDE_A);
+  const estado = await estadoDeUnLoteListado(
+    { id: loteRef.id, fechaVencimiento: hoyISO, fechaHoraVencimiento: new Date(ahoraMs - 60 * 60 * 1000) },
+    { anulaciones, prefijo: "lote_", hoyISO, ahoraMs }
+  );
+  assert.equal(estado.estado, "vencido-sin-uso", "con fechaHoraVencimiento, la hora exacta manda -- el criterio de fecha-sola lo hubiera dado 'disponible' por ser el mismo día");
+});
+
+test("estadoDeUnLoteListado: criterio dual -- CON fechaHoraVencimiento todavía futura (vence en 1h), sigue 'disponible'", async () => {
+  await loguearComo(PERSONAS.tecnicoA);
+  const numeroLote = `PASO6-VENCEHORA2-${Date.now()}`;
+  const ahoraMs = Date.now();
+  const hoyISO = hoy();
+  const loteRef = await addMibgLote({
+    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE",
+    numeroLote, proveedor: "Tecnonuclear", actividadCalibrada: 150, volumen: 10,
+    fechaHoraCalibracion: new Date(ahoraMs - 2 * 60 * 60 * 1000), fechaVencimiento: hoyISO,
+    fechaHoraVencimiento: new Date(ahoraMs + 60 * 60 * 1000), conformidad: true,
+    usuarioNombre: PERSONAS.tecnicoA.nombre, usuarioEmail: PERSONAS.tecnicoA.email, observacion: "",
+  });
+
+  const anulaciones = await anulacionesComoMapa(SEDE_A);
+  const estado = await estadoDeUnLoteListado(
+    { id: loteRef.id, fechaVencimiento: hoyISO, fechaHoraVencimiento: new Date(ahoraMs + 60 * 60 * 1000) },
+    { anulaciones, prefijo: "lote_", hoyISO, ahoraMs }
+  );
+  assert.equal(estado.estado, "disponible");
 });
 
 test("estadoDeUnLoteListado: lote SIN fechaVencimiento y sin uso -- 'sin-vencimiento', también agota los 5 intentos", async () => {
@@ -1277,7 +1366,7 @@ test("estadoDeUnLoteListado: intento 1 anulado + intento 2 vigente -- 'usado' co
   await loguearComo(PERSONAS.tecnicoA);
   const numeroLote = `PASO6-CORRECCION-${Date.now()}`;
   const loteRef = await addMibgLote({
-    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE",
+    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE", fechaHoraVencimiento: new Date(Date.now() + 24 * 60 * 60 * 1000),
     numeroLote, proveedor: "Tecnonuclear", actividadCalibrada: 150, volumen: 10,
     fechaHoraCalibracion: new Date(), fechaVencimiento: "2027-06-01", conformidad: true,
     usuarioNombre: PERSONAS.tecnicoA.nombre, usuarioEmail: PERSONAS.tecnicoA.email, observacion: "",
@@ -1318,7 +1407,7 @@ test("estadoDeUnLoteListado: lote usado + 160 actas 'paciente' MÁS NUEVAS -- si
   await loguearComo(PERSONAS.tecnicoA);
   const numeroLote = `PASO6-FUERA150-${Date.now()}`;
   const loteRef = await addMibgLote({
-    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE",
+    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE", fechaHoraVencimiento: new Date(Date.now() + 24 * 60 * 60 * 1000),
     numeroLote, proveedor: "Tecnonuclear", actividadCalibrada: 150, volumen: 10,
     fechaHoraCalibracion: new Date(), fechaVencimiento: "2027-06-01", conformidad: true,
     usuarioNombre: PERSONAS.tecnicoA.nombre, usuarioEmail: PERSONAS.tecnicoA.email, observacion: "",
@@ -1353,7 +1442,7 @@ test("estadoDeUnLoteListado: admin con sedeAuditando en OTRA sede -- 'no-verific
   await loguearComo(PERSONAS.tecnicoA);
   const numeroLote = `PASO6-NOVERIF-${Date.now()}`;
   const loteRef = await addMibgLote({
-    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE",
+    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE", fechaHoraVencimiento: new Date(Date.now() + 24 * 60 * 60 * 1000),
     numeroLote, proveedor: "Tecnonuclear", actividadCalibrada: 150, volumen: 10,
     fechaHoraCalibracion: new Date(), fechaVencimiento: "2027-06-01", conformidad: true,
     usuarioNombre: PERSONAS.tecnicoA.nombre, usuarioEmail: PERSONAS.tecnicoA.email, observacion: "",
@@ -1382,19 +1471,19 @@ test("estadoListadoLoteDosisUnica: batch mixto (anulado/usado/vencido-sin-uso) -
   await loguearComo(PERSONAS.tecnicoA);
   const nAnulado = `PASO6-BATCH-ANUL-${Date.now()}`;
   const loteAnulado = await addMibgLote({
-    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE", numeroLote: nAnulado,
+    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE", fechaHoraVencimiento: new Date(Date.now() + 24 * 60 * 60 * 1000), numeroLote: nAnulado,
     proveedor: "Tecnonuclear", actividadCalibrada: 150, volumen: 10, fechaHoraCalibracion: new Date(),
     fechaVencimiento: "2020-01-01", conformidad: true, usuarioNombre: PERSONAS.tecnicoA.nombre, usuarioEmail: PERSONAS.tecnicoA.email, observacion: "",
   });
   const nUsado = `PASO6-BATCH-USADO-${Date.now()}`;
   const loteUsado = await addMibgLote({
-    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE", numeroLote: nUsado,
+    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE", fechaHoraVencimiento: new Date(Date.now() + 24 * 60 * 60 * 1000), numeroLote: nUsado,
     proveedor: "Tecnonuclear", actividadCalibrada: 150, volumen: 10, fechaHoraCalibracion: new Date(),
     fechaVencimiento: "2027-06-01", conformidad: true, usuarioNombre: PERSONAS.tecnicoA.nombre, usuarioEmail: PERSONAS.tecnicoA.email, observacion: "",
   });
   const nVenc = `PASO6-BATCH-VENC-${Date.now()}`;
   const loteVencSinUso = await addMibgLote({
-    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE", numeroLote: nVenc,
+    sedeId: SEDE_A, sedeNombre: "FUESMEN Central", isotopoId: "lutecio177", molecula: "DOTATATE", fechaHoraVencimiento: new Date(Date.now() + 24 * 60 * 60 * 1000), numeroLote: nVenc,
     proveedor: "Tecnonuclear", actividadCalibrada: 150, volumen: 10, fechaHoraCalibracion: new Date(),
     fechaVencimiento: "2020-01-01", conformidad: true, usuarioNombre: PERSONAS.tecnicoA.nombre, usuarioEmail: PERSONAS.tecnicoA.email, observacion: "",
   });

@@ -24,6 +24,7 @@ const VACIO = {
   numeroLote: "", numeroVial: "", proveedor: "", actividadCalibrada: "", volumen: "", fechaHoraCalibracion: "", fechaVencimiento: "", conformidad: null, obs: "",
   concentracionCalibracion: "", actividadAdministracion: "", fechaHoraAdministracion: "", calibradaTocada: false,
   molecula: "", moleculaOtro: "",
+  fechaHoraVencimiento: "",
 };
 
 // Paso 6 (9/11): estados del LISTADO -- vienen de useEstadoListadoLotes
@@ -232,6 +233,18 @@ export function TabLoteDosisUnica({ catalogo, usuario, esAdmin, onToast, isotopo
   const moleculaRequerida = isotopoId === "lutecio177";
   const moleculaFalta = moleculaRequerida && (!form.molecula || (form.molecula === "OTRO" && !form.moleculaOtro.trim()));
 
+  // Hora real de vencimiento (17/12, sólo Lutecio-177 -- ver
+  // fechaHoraVencimientoLutecioValida en firestore.rules y el criterio dual
+  // en mibgLotes.js#loteVencido). "Fecha de vencimiento" (fechaVencimiento,
+  // type="date") sigue existiendo tal cual, sin tocar -- este es un campo
+  // NUEVO y aparte, la hora real que trae la etiqueta. MIBG no lo pide ni lo
+  // valida. Sanidad cronológica: tiene que ser POSTERIOR a la calibración
+  // (nunca igual ni anterior) -- mismo chequeo server-side en firestore.rules.
+  const fechaHoraVencimientoRequerida = isotopoId === "lutecio177";
+  const fechaHoraVencimientoFalta = fechaHoraVencimientoRequerida && !form.fechaHoraVencimiento;
+  const fechaHoraVencimientoNoPosterior = fechaHoraVencimientoRequerida && form.fechaHoraVencimiento && form.fechaHoraCalibracion &&
+    new Date(form.fechaHoraVencimiento) <= new Date(form.fechaHoraCalibracion);
+
   // Aviso NO bloqueante -- mismo numeroLote normalizado + mismo numeroVial +
   // misma sede, en un lote no anulado. Comparación local (lotesTodos no
   // tiene límite ni filtro de isótopo todavía), sin ninguna lectura nueva.
@@ -277,6 +290,7 @@ export function TabLoteDosisUnica({ catalogo, usuario, esAdmin, onToast, isotopo
     if (!form.conformidad && !form.obs.trim()) return;
     if (!numeroVialEsValido) return;
     if (moleculaFalta) return;
+    if (fechaHoraVencimientoFalta || fechaHoraVencimientoNoPosterior) return;
     const actividadCalibradaNum = parseFloat(form.actividadCalibrada);
     const volumenNum = parseFloat(form.volumen);
     if (!(actividadCalibradaNum > 0) || !(volumenNum > 0)) return;
@@ -297,6 +311,7 @@ export function TabLoteDosisUnica({ catalogo, usuario, esAdmin, onToast, isotopo
         usuarioNombre: usuario.nombre, usuarioEmail: usuario.email, observacion: form.obs.trim(),
         ...(numeroVialNum != null ? { numeroVial: numeroVialNum } : {}),
         ...(moleculaRequerida ? { molecula: form.molecula, ...(form.molecula === "OTRO" ? { moleculaOtro: form.moleculaOtro.trim() } : {}) } : {}),
+        ...(fechaHoraVencimientoRequerida ? { fechaHoraVencimiento: new Date(form.fechaHoraVencimiento) } : {}),
       });
       onToast("Lote registrado");
       setMostrarForm(false);
@@ -399,6 +414,15 @@ export function TabLoteDosisUnica({ catalogo, usuario, esAdmin, onToast, isotopo
               </div>
             )}
             <Input label="Fecha de vencimiento" type="date" value={form.fechaVencimiento} onChange={(e) => setForm((f) => ({ ...f, fechaVencimiento: e.target.value }))} />
+            {/* Hora real de vencimiento (17/12, sólo Lutecio-177 -- ver
+                comentario largo junto a fechaHoraVencimientoFalta más
+                arriba). Mismo patrón exacto que "Fecha/hora de
+                calibración": type="datetime-local", conversión a Date() al
+                guardar. "Fecha de vencimiento" (de arriba) no se toca. */}
+            {isotopoId === "lutecio177" && (
+              <Input label="Fecha/hora de vencimiento" type="datetime-local" value={form.fechaHoraVencimiento}
+                onChange={(e) => setForm((f) => ({ ...f, fechaHoraVencimiento: e.target.value }))} />
+            )}
           </div>
           {!numeroVialEsValido && (
             <div className="text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-1.5">
@@ -418,6 +442,11 @@ export function TabLoteDosisUnica({ catalogo, usuario, esAdmin, onToast, isotopo
           {vialDuplicado && (
             <div className="text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-1.5">
               Ya existe un lote activo con el mismo N° de lote y N° de vial en esta sede -- revisá que no sea un error de tipeo.
+            </div>
+          )}
+          {fechaHoraVencimientoNoPosterior && (
+            <div className="text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-1.5">
+              La fecha/hora de vencimiento tiene que ser posterior a la fecha/hora de calibración.
             </div>
           )}
 
@@ -462,7 +491,8 @@ export function TabLoteDosisUnica({ catalogo, usuario, esAdmin, onToast, isotopo
             <Btn onClick={guardar} disabled={
               guardando || !form.numeroLote.trim() || !form.proveedor.trim() || !form.actividadCalibrada || !form.volumen ||
               !form.fechaHoraCalibracion || !form.fechaVencimiento || form.conformidad === null || (!form.conformidad && !form.obs.trim()) ||
-              !numeroVialEsValido || actividadCalibradaInvalida || volumenInvalido || moleculaFalta
+              !numeroVialEsValido || actividadCalibradaInvalida || volumenInvalido || moleculaFalta ||
+              fechaHoraVencimientoFalta || fechaHoraVencimientoNoPosterior
             }>
               {guardando ? "Guardando..." : "Guardar lote"}
             </Btn>

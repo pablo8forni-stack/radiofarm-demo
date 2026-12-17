@@ -56,7 +56,7 @@ export function useLotesDisponibles(lotes, { anulaciones, prefijo }) {
     const miCorrida = ++corridaRef.current;
     let resultado;
     try {
-      resultado = await estadoPorLoteDosisUnica(lotesActuales, { anulaciones: anulacionesActuales, prefijo, hoyISO: hoy() });
+      resultado = await estadoPorLoteDosisUnica(lotesActuales, { anulaciones: anulacionesActuales, prefijo, hoyISO: hoy(), ahoraMs: Date.now() });
     } catch (error) {
       resultado = estadoFalloCerrado(lotesActuales, error);
     }

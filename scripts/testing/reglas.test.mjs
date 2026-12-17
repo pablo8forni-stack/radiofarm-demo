@@ -3168,6 +3168,12 @@ function mibgLoteBase(overrides = {}) {
     // usa hasOnly(), ignora de más). Los tests de este campo la sacan/cambian
     // explícitamente, ver más abajo.
     molecula: "DOTATATE",
+    // fechaHoraVencimiento (17/12): mismo criterio que molecula de arriba --
+    // SÓLO la exige fechaHoraVencimientoLutecioValida() cuando isotopoId ==
+    // 'lutecio177'; va de default (posterior a fechaHoraCalibracion de
+    // arriba, "ahora") para que los tests de Lutecio-177 YA escritos no
+    // tengan que tocarse uno por uno. Para MIBG es un campo extra inocuo.
+    fechaHoraVencimiento: new Date(Date.now() + 24 * 60 * 60 * 1000),
     ...overrides,
   };
 }
@@ -3286,6 +3292,57 @@ test("control positivo: lote de MIBG sigue aceptándose sin el campo molécula, 
   await loguearComo(PERSONAS.admin);
   const { molecula: _molecula, ...sinMolecula } = mibgLoteBase({ usuarioEmail: PERSONAS.admin.email, usuarioNombre: "Admin" }); // isotopoId default: 'mibg'
   const ref = await addDoc(collection(db, "mibg_lote"), sinMolecula);
+  const snap = await getDoc(ref);
+  assert.ok(snap.exists());
+});
+
+// Hora real de vencimiento (17/12, fechaHoraVencimientoLutecioValida() en
+// firestore.rules) -- SÓLO se exige/valida cuando isotopoId == 'lutecio177'
+// (último test de este bloque: MIBG sin cambios). fechaVencimiento (string,
+// día calendario) sigue sin tocarse -- este es un campo NUEVO y aparte.
+test("lote de Lutecio-177 sin fechaHoraVencimiento es rechazado", async () => {
+  await loguearComo(PERSONAS.admin);
+  const { fechaHoraVencimiento: _fhv, ...sinFechaHoraVencimiento } = mibgLoteBase({ usuarioEmail: PERSONAS.admin.email, usuarioNombre: "Admin", isotopoId: "lutecio177" });
+  await assertPermissionDenied(() => addDoc(collection(db, "mibg_lote"), sinFechaHoraVencimiento));
+});
+
+test("control positivo: lote de Lutecio-177 con fechaHoraVencimiento POSTERIOR a fechaHoraCalibracion es aceptado", async () => {
+  await loguearComo(PERSONAS.admin);
+  const fechaHoraCalibracion = new Date();
+  const ref = await addDoc(collection(db, "mibg_lote"), mibgLoteBase({
+    usuarioEmail: PERSONAS.admin.email, usuarioNombre: "Admin", isotopoId: "lutecio177",
+    fechaHoraCalibracion, fechaHoraVencimiento: new Date(fechaHoraCalibracion.getTime() + 60 * 60 * 1000),
+  }));
+  const snap = await getDoc(ref);
+  assert.ok(snap.exists());
+});
+
+test("lote de Lutecio-177 con fechaHoraVencimiento ANTERIOR a fechaHoraCalibracion es rechazado", async () => {
+  await loguearComo(PERSONAS.admin);
+  const fechaHoraCalibracion = new Date();
+  await assertPermissionDenied(() =>
+    addDoc(collection(db, "mibg_lote"), mibgLoteBase({
+      usuarioEmail: PERSONAS.admin.email, usuarioNombre: "Admin", isotopoId: "lutecio177",
+      fechaHoraCalibracion, fechaHoraVencimiento: new Date(fechaHoraCalibracion.getTime() - 60 * 60 * 1000),
+    }))
+  );
+});
+
+test("lote de Lutecio-177 con fechaHoraVencimiento IGUAL a fechaHoraCalibracion es rechazado (tiene que ser estrictamente posterior)", async () => {
+  await loguearComo(PERSONAS.admin);
+  const mismaFecha = new Date();
+  await assertPermissionDenied(() =>
+    addDoc(collection(db, "mibg_lote"), mibgLoteBase({
+      usuarioEmail: PERSONAS.admin.email, usuarioNombre: "Admin", isotopoId: "lutecio177",
+      fechaHoraCalibracion: mismaFecha, fechaHoraVencimiento: mismaFecha,
+    }))
+  );
+});
+
+test("control positivo: lote de MIBG sigue aceptándose sin fechaHoraVencimiento, igual que antes de este cambio", async () => {
+  await loguearComo(PERSONAS.admin);
+  const { fechaHoraVencimiento: _fhv, ...sinFechaHoraVencimiento } = mibgLoteBase({ usuarioEmail: PERSONAS.admin.email, usuarioNombre: "Admin" }); // isotopoId default: 'mibg'
+  const ref = await addDoc(collection(db, "mibg_lote"), sinFechaHoraVencimiento);
   const snap = await getDoc(ref);
   assert.ok(snap.exists());
 });
