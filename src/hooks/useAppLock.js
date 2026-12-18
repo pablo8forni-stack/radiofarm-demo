@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { hayPinConfigurado, debeBloquear, marcarActividad, msDesdeUltimaActividad, TIMEOUT_MS } from "../helpers/appLock.js";
+import { marcarAppBloqueada } from "./useAtrasCierraNivel.js";
 
 const TICK_MS = 20000;
 const log = (...args) => console.log("[AppLock]", ...args);
@@ -27,6 +28,17 @@ const log = (...args) => console.log("[AppLock]", ...args);
 export function useAppLock(uid) {
   const [necesitaConfigurarPin, setNecesitaConfigurarPin] = useState(() => !hayPinConfigurado(uid));
   const [bloqueado, setBloqueado] = useState(() => hayPinConfigurado(uid) && debeBloquear());
+
+  // Botón atrás de Android (18/12, Commit 5 -- ver marcarAppBloqueada en
+  // useAtrasCierraNivel.js, hasta ahora sin cablear): sincronizado al
+  // VALOR de `bloqueado`, no a cada call-site de setBloqueado -- cubre de
+  // una sola vez tanto el estado inicial (puede arrancar ya en true si la
+  // app se reabre después del timeout, sin pasar nunca por chequear()
+  // de abajo) como el que dispara chequear(). Se apaga solo cuando
+  // desbloquear()/terminarSetup() ponen bloqueado=false.
+  useEffect(() => {
+    marcarAppBloqueada(bloqueado);
+  }, [bloqueado]);
 
   useEffect(() => {
     let visibleEnTickAnterior = document.visibilityState === "visible";

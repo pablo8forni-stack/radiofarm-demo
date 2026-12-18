@@ -35,6 +35,7 @@ import { listenMibgLotes, administrarMibgTransaction, administrarLutecioTransact
 import { useLotesDisponibles } from "../../hooks/useLotesDisponibles.js";
 import { useActasDesdeFecha } from "../../hooks/useActasDesdeFecha.js";
 import { useAhoraAlVolverVisible } from "../../hooks/useAhoraAlVolverVisible.js";
+import { useAtrasCierraNivel } from "../../hooks/useAtrasCierraNivel.js";
 import { aFecha, estaDecaidaExtraccion, fechaMenosMargenDias, diasTranscurridos, actividadOficialExtraccion } from "../../helpers/decaimientoI131.js";
 import { pareceErrorDeUnidad, fmtOficialDosUnidades, microCiAMCi, mCiAMicroCi } from "../../helpers/unidadesI131.js";
 import { vialMadreHijoHabilitada } from "../../helpers/flags.js";
@@ -2122,6 +2123,16 @@ export function TabPacientes({ catalogo, usuario, esAdmin, onToast, nav }) {
     descargarCSV(resultadoRango, nombreArchivoLibro({ libro: "libro2", extension: "csv", periodo: `${rangoDesde}_a_${rangoHasta}`, sedeShort: catalogo.sedes[sedeEfectiva]?.short }));
     onToast(`Libro 2 exportado: ${resultadoRango.length} registro${resultadoRango.length !== 1 ? "s" : ""}`);
   }
+
+  // Botón atrás de Android (18/12, Commit 4b -- ver useAtrasCierraNivel.js)
+  // -- "Nuevo registro de paciente" como nivel propio (no envuelto en el
+  // <Modal> compartido). Mismo callback EXACTO que ya usan la X (línea
+  // ~2246) y "Cancelar" (línea ~2910) del formulario, mismo flag
+  // guardandoTransaccionReal que ya los deshabilita durante el guardado
+  // (único para todos los tipos de paciente/isótopo, ver su propio
+  // comentario más arriba). ANTES del early-return de abajo (reglas de
+  // hooks -- tiene que llamarse en el mismo orden en todos los renders).
+  useAtrasCierraNivel(mostrarForm, () => { setMostrarForm(false); limpiarForm(); }, guardandoTransaccionReal);
 
   // Admin sin sede auditada elegida todavía (nunca entró a Configuración a
   // elegir una) -- sin esto, los useEffect de arriba se saltean armar

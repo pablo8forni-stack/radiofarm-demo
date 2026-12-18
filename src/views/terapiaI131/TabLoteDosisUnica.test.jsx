@@ -5,10 +5,11 @@
 // igual que ya era para MIBG. El servidor nunca lo exigió en ninguno de los
 // dos casos (campo opcional en firestore.rules, sin cambios ahí). Estos
 // tests cubren sólo esa regla de UI, no el servicio real (mockeado).
-import { describe, test, expect, vi, afterEach } from "vitest";
+import { describe, test, expect, vi, afterEach, beforeEach } from "vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { TabLoteDosisUnica } from "./TabLoteDosisUnica.jsx";
+import { __popstatesPendientesParaTests, __resetParaTests } from "../../hooks/useAtrasCierraNivel.js";
 
 afterEach(cleanup);
 
@@ -807,5 +808,78 @@ describe("TabLoteDosisUnica -- paso 6: paginación (30 por página + 'Ver más')
     expect(mibgLotesMod.estadoListadoLoteDosisUnica).toHaveBeenCalledTimes(2);
     const idsSegundaCorrida = mibgLotesMod.estadoListadoLoteDosisUnica.mock.calls[1][0].map((l) => l.id);
     expect(idsSegundaCorrida).toHaveLength(5); // SÓLO los 5 nuevos -- no se re-pidieron los 30 ya resueltos
+  });
+});
+
+// Botón atrás de Android (18/12, Commit 4b -- ver useAtrasCierraNivel.js):
+// "+ Registrar lote nuevo" como nivel propio (no envuelto en <Modal> --
+// ModalAnularActa y el <Modal> inline de este archivo ya están cubiertos
+// por su propio wiring interno). Mismo esquema de pruebas que
+// VialDetalle.test.jsx -- reset de la pila + 1 pushState real antes de
+// cada test, drenaje acotado de popstates pendientes después. Scopeado a
+// ESTE describe.
+describe("TabLoteDosisUnica -- botón atrás: '+ Registrar lote nuevo' como nivel", () => {
+  beforeEach(() => {
+    __resetParaTests();
+    history.pushState(null, "", location.href);
+  });
+  afterEach(async () => {
+    const antes = __popstatesPendientesParaTests();
+    cleanup();
+    await Promise.resolve();
+    const pendientes = __popstatesPendientesParaTests() - antes;
+    if (pendientes > 0) await esperarPopstatesAcotado(pendientes, 300);
+  });
+
+  function esperarPopstates(n = 1) {
+    return new Promise((resolve) => {
+      let c = 0;
+      function h() { c++; if (c >= n) { window.removeEventListener("popstate", h); resolve(); } }
+      window.addEventListener("popstate", h);
+    });
+  }
+  function esperarPopstatesAcotado(n, msMax) {
+    return new Promise((resolve) => {
+      let c = 0;
+      const timer = setTimeout(() => { window.removeEventListener("popstate", h); resolve(); }, msMax);
+      function h() { c++; if (c >= n) { clearTimeout(timer); window.removeEventListener("popstate", h); resolve(); } }
+      window.addEventListener("popstate", h);
+    });
+  }
+
+  test("abrir el formulario y un atrás lo cierra, igual que la X/Cancelar visibles", async () => {
+    const user = userEvent.setup();
+    render(<TabLoteDosisUnica catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} isotopoId="mibg" titulo="MIBG" descripcion="" placeholderLote="123-45678" />);
+    await user.click(screen.getByRole("button", { name: "+ Registrar lote nuevo" }));
+    await screen.findByText("Fecha/hora de calibración", { selector: "label" });
+
+    const esperar = esperarPopstates(1);
+    history.back();
+    await esperar;
+
+    expect(screen.queryByRole("button", { name: "Guardar lote" })).toBeNull();
+  });
+
+  test("con guardando=true (addMibgLote en vuelo) un atrás no cierra el formulario", async () => {
+    const mibgLotesMod = await import("../../services/firestore/mibgLotes.js");
+    let resolverGuardar;
+    vi.spyOn(mibgLotesMod, "addMibgLote").mockImplementation(() => new Promise((r) => { resolverGuardar = r; }));
+
+    const user = userEvent.setup();
+    render(<TabLoteDosisUnica catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} isotopoId="mibg" titulo="MIBG" descripcion="" placeholderLote="123-45678" />);
+    await user.click(screen.getByRole("button", { name: "+ Registrar lote nuevo" }));
+    await completarCamposComunes(user);
+    await user.click(screen.getByRole("button", { name: "Guardar lote" }));
+    await screen.findByText("Guardando...");
+    expect(screen.getByRole("button", { name: "Cancelar" }).disabled).toBe(true); // guardando=true
+
+    const esperar = esperarPopstates(2); // atrás real + go(1) de restauración
+    history.back();
+    await esperar;
+
+    // Sigue abierto, con el guardado todavía en vuelo.
+    expect(screen.getByText("Guardando...")).toBeTruthy();
+
+    await act(async () => { resolverGuardar(); await Promise.resolve(); });
   });
 });

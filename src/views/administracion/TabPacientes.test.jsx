@@ -22,6 +22,7 @@ import { describe, test, expect, vi, afterEach, beforeEach } from "vitest";
 import { cleanup, render, screen, act, fireEvent, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { TabPacientes } from "./TabPacientes.jsx";
+import { __popstatesPendientesParaTests, __resetParaTests } from "../../hooks/useAtrasCierraNivel.js";
 
 // Mock mínimo -- el QRScanner real necesita cámara/BarcodeDetector, nada de
 // eso existe en jsdom. Un botón que invoca onResult con el raw que el test
@@ -4128,5 +4129,100 @@ describe("TabPacientes -- autocompletado desde la extracción vinculada (cambio 
     expect(sinHora.sinAviso).toBe(true);
     const conHora = await prepararYLeerDisabled({ horaAdministracion: new Date() });
     expect(sinHora.disabled).toBe(conHora.disabled);
+  });
+});
+
+// Botón atrás de Android (18/12, Commit 4b -- ver useAtrasCierraNivel.js):
+// "Nuevo registro de paciente" como nivel propio (no envuelto en <Modal>).
+// Mismo esquema de pruebas que VialDetalle.test.jsx -- reset de la pila +
+// 1 pushState real antes de cada test, drenaje acotado de popstates
+// pendientes después. Scopeado a ESTE describe (no al archivo entero: el
+// resto de TabPacientes.test.jsx no usa el historial para nada).
+describe("TabPacientes -- botón atrás: 'Nuevo registro de paciente' como nivel", () => {
+  beforeEach(() => {
+    __resetParaTests();
+    history.pushState(null, "", location.href);
+  });
+  afterEach(async () => {
+    const antes = __popstatesPendientesParaTests();
+    cleanup();
+    await Promise.resolve();
+    const pendientes = __popstatesPendientesParaTests() - antes;
+    if (pendientes > 0) await esperarPopstatesAcotado(pendientes, 300);
+  });
+
+  function esperarPopstates(n = 1) {
+    return new Promise((resolve) => {
+      let c = 0;
+      function h() { c++; if (c >= n) { window.removeEventListener("popstate", h); resolve(); } }
+      window.addEventListener("popstate", h);
+    });
+  }
+  function esperarPopstatesAcotado(n, msMax) {
+    return new Promise((resolve) => {
+      let c = 0;
+      const timer = setTimeout(() => { window.removeEventListener("popstate", h); resolve(); }, msMax);
+      function h() { c++; if (c >= n) { clearTimeout(timer); window.removeEventListener("popstate", h); resolve(); } }
+      window.addEventListener("popstate", h);
+    });
+  }
+
+  test("abrir el formulario y un atrás lo cierra, igual que la X/Cancelar visibles", async () => {
+    const user = userEvent.setup();
+    render(<TabPacientes catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} nav={null} />);
+    await user.click(await screen.findByText("+ Manual"));
+    await screen.findByText("Nuevo registro de paciente");
+
+    const esperar = esperarPopstates(1);
+    history.back();
+    await esperar;
+
+    expect(screen.queryByText("Nuevo registro de paciente")).toBeNull();
+  });
+
+  // Reusa el mismo flujo MIBG que los tests de "doble clic"/"Cancelar
+  // deshabilitado" de más arriba en este archivo -- es el único camino de
+  // guardar() que deja guardandoTransaccionReal en true el tiempo
+  // suficiente para probar el bloqueo.
+  test("con guardandoTransaccionReal=true (transacción MIBG en vuelo) un atrás no cierra el formulario", async () => {
+    const mibgLotesMod = await import("../../services/firestore/mibgLotes.js");
+    vi.spyOn(mibgLotesMod, "listenMibgLotes").mockImplementation((cb) => listenerCon(cb, [
+      { id: "lote-mibg-atras", sedeId: "central", isotopoId: "mibg", numeroLote: "123-45678", proveedor: "IPEN", actividadCalibrada: 20, volumen: 2, fechaHoraCalibracion: new Date(), fecha: new Date() },
+    ]));
+    let resolverTransaccion;
+    vi.spyOn(mibgLotesMod, "administrarMibgTransaction")
+      .mockImplementation(() => new Promise((resolve) => { resolverTransaccion = resolve; }));
+
+    const user = userEvent.setup();
+    render(<TabPacientes catalogo={catalogo} usuario={usuario} esAdmin={false} onToast={vi.fn()} nav={null} />);
+    await user.click(await screen.findByText("+ Manual"));
+    const fichaInput = labelInput("N° de Ficha");
+    await user.type(fichaInput, "999992");
+    fichaInput.blur();
+    await screen.findByText("Verificando N° de Ficha...");
+    await act(async () => {
+      resolverFichaIntentoDeferido.resolver({ intento: "1" });
+      await resolverFichaIntentoDeferido.promesa;
+    });
+    await user.type(labelInput("Apellido y nombre"), "Paciente Atras Test");
+    await user.type(labelInput("DNI"), "99999990");
+    await user.click(screen.getByText("¿Es un caso distinto a Tc-99m?"));
+    await user.selectOptions(labelInput("Isótopo"), "i131");
+    await user.selectOptions(labelInput("Tipo de registro"), "mibg");
+    await user.selectOptions(labelInput("Sitio de inyección"), "DMD");
+    await user.selectOptions(labelInput("Lote de MIBG disponible"), "lote-mibg-atras");
+    await user.type(labelInput("Dosis administrada (mCi)"), "10");
+
+    await user.click(screen.getByRole("button", { name: "Guardar registro" }));
+    expect(screen.getByRole("button", { name: "Cancelar" }).disabled).toBe(true); // guardandoTransaccionReal=true
+
+    const esperar = esperarPopstates(2); // atrás real + go(1) de restauración
+    history.back();
+    await esperar;
+
+    // Sigue abierto, con la transacción todavía en vuelo.
+    expect(screen.getByRole("button", { name: "Cancelar" }).disabled).toBe(true);
+
+    await act(async () => { resolverTransaccion(); await Promise.resolve(); });
   });
 });

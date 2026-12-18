@@ -3,6 +3,7 @@ import { Badge } from "../../components/ui/Badge.jsx";
 import { Btn } from "../../components/ui/Btn.jsx";
 import { Input } from "../../components/ui/Input.jsx";
 import { ModalAnularActa } from "../../components/actas/ModalAnularActa.jsx";
+import { useAtrasCierraNivel } from "../../hooks/useAtrasCierraNivel.js";
 import { fmtF, fmtTs, fmtHora, fmtFechaISO, hoy, agruparPorFecha } from "../../helpers/formato.js";
 import { descargarArchivo } from "../../helpers/descargarArchivo.js";
 import { nombreArchivoLibro } from "../../helpers/nombreArchivoLibro.js";
@@ -421,6 +422,15 @@ export function TabElucion({ catalogo, usuario, esAdmin, onToast }) {
     descargarCSV(resultadoRango, nombreArchivoLibro({ libro: "libro3", extension: "csv", periodo: `${rangoDesde}_a_${rangoHasta}`, sedeShort: catalogo.sedes[sedeEfectiva]?.short }));
     onToast(`Libro 3 exportado: ${resultadoRango.length} registro${resultadoRango.length !== 1 ? "s" : ""}`);
   }
+
+  // Botón atrás de Android (18/12, Commit 4b -- ver useAtrasCierraNivel.js)
+  // -- "Nueva elución" como nivel propio (no envuelto en el <Modal>
+  // compartido). Mismo callback EXACTO que ya usan la X (línea ~516) y
+  // "Cancelar" (línea ~569) del formulario, mismo flag guardando que ya
+  // deshabilita la Cancelar durante el guardado (la X hoy no está
+  // deshabilitada -- bug preexistente aparte, no se toca acá). ANTES del
+  // early-return de abajo (reglas de hooks).
+  useAtrasCierraNivel(mostrarForm, () => { setMostrarForm(false); limpiarForm(); }, guardando);
 
   if (esAdmin && !sedeEfectiva) {
     return (

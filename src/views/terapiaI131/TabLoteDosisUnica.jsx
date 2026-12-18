@@ -11,6 +11,7 @@ import { addMibgLote, listenMibgLotes } from "../../services/firestore/mibgLotes
 import { normalizarNumeroLoteDosisUnica, loteVialYaExiste, numeroVialEsEnteroPositivo, ordenarLotesPorCarga, calibracionEsFutura } from "../../helpers/mibgLote.js";
 import { actividadCalibradaHaciaAtras } from "../../helpers/decaimientoLu177.js";
 import { useEstadoListadoLotes } from "../../hooks/useEstadoListadoLotes.js";
+import { useAtrasCierraNivel } from "../../hooks/useAtrasCierraNivel.js";
 import { MOLECULAS_LUTECIO } from "../../constants/moleculaLutecio.js";
 
 // concentracionCalibracion/actividadAdministracion/fechaHoraAdministracion y
@@ -337,6 +338,15 @@ export function TabLoteDosisUnica({ catalogo, usuario, esAdmin, onToast, isotopo
       setGuardando(false);
     }
   }
+
+  // Botón atrás de Android (18/12, Commit 4b -- ver useAtrasCierraNivel.js)
+  // -- "+ Registrar lote nuevo" como nivel propio (no envuelto en el
+  // <Modal> compartido -- ModalAnularActa y el <Modal> inline "No se puede
+  // anular" de más abajo ya están cubiertos por su propio wiring interno).
+  // Mismo callback EXACTO que ya usan la X (línea ~368) y "Cancelar" (línea
+  // ~512) del formulario, mismo flag guardando que ya los deshabilita
+  // durante el guardado. ANTES del early-return de abajo (reglas de hooks).
+  useAtrasCierraNivel(mostrarForm, () => setMostrarForm(false), guardando);
 
   if (esAdmin && !sedeEfectiva) {
     return (

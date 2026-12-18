@@ -4,6 +4,7 @@ import { ModalEmitirFicha } from "../components/actas/ModalEmitirFicha.jsx";
 import { Badge } from "../components/ui/Badge.jsx";
 import { Btn } from "../components/ui/Btn.jsx";
 import { Input } from "../components/ui/Input.jsx";
+import { useAtrasCierraNivel } from "../hooks/useAtrasCierraNivel.js";
 import { listenAnulacionesActas } from "../services/firestore/actas.js";
 import { listenFichasUsadasRecientes, listenFichasDescartadas } from "../services/firestore/fichasDescartadas.js";
 import { idsFichaAnulados, calcularHuecos, huecosYaAnulados } from "../helpers/huecosFicha.js";
@@ -260,6 +261,16 @@ export function VistaAdministrativaFichas({ usuario, onToast }) {
     const { huecos } = calcularHuecos(fichasUsadas, anulacionesRaw, fichasDescartadas, usuario.sede, new Date());
     return huecosYaAnulados(huecos, fichasUsadas, usuario.sede);
   }, [huecosActivo, fichasUsadas, anulacionesRaw, fichasDescartadas, usuario.sede]);
+
+  // Botón atrás de Android (18/12, Commit 4b -- ver useAtrasCierraNivel.js)
+  // -- la confirmación inline "Liberar ficha" como nivel propio (no
+  // envuelto en el <Modal> compartido). liberandoId es un id único (no un
+  // Set): sólo una fila puede tener este bloque abierto a la vez, así que
+  // una sola llamada a nivel de componente alcanza -- NUNCA adentro del
+  // .map() de filas (reglas de hooks). Mismo callback EXACTO que ya usa
+  // "Cancelar" (línea ~323, sin botón X en este nivel), mismo flag
+  // enviandoLiberar que ya lo deshabilita durante el envío.
+  useAtrasCierraNivel(liberandoId !== null, () => { setLiberandoId(null); setMotivoLiberar(""); }, enviandoLiberar);
 
   return (
     <div className="flex flex-col gap-4">

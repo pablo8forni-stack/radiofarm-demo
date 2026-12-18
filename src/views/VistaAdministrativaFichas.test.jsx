@@ -1,8 +1,9 @@
 import { describe, test, expect, vi, beforeEach, afterEach } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { VistaAdministrativaFichas } from "./VistaAdministrativaFichas.jsx";
 import { liberarEmisionStandalone, listenEmisionesFicha, listenEmisionesResueltas, listenFichaUsadaEstado } from "../services/firestore/emisionesFicha.js";
+import { __popstatesPendientesParaTests, __resetParaTests } from "../hooks/useAtrasCierraNivel.js";
 
 vi.mock("../services/firestore/actas.js", () => ({
   listenAnulacionesActas: (cb) => { cb([]); return () => {}; },
@@ -160,5 +161,78 @@ describe("VistaAdministrativaFichas -- emisión de fichas (Fase 2.1a)", () => {
     render(<VistaAdministrativaFichas usuario={USUARIO_ADMINISTRATIVA} onToast={vi.fn()} />);
     expect(screen.queryByText("Emisión de fichas")).toBeNull();
     expect(listenEmisionesFicha).not.toHaveBeenCalled();
+  });
+});
+
+// Botón atrás de Android (18/12, Commit 4b -- ver useAtrasCierraNivel.js):
+// la confirmación inline "Liberar ficha" como nivel propio (no envuelto en
+// <Modal>). Mismo esquema de pruebas que VialDetalle.test.jsx -- reset de
+// la pila + 1 pushState real antes de cada test, drenaje acotado de
+// popstates pendientes después. Scopeado a ESTE describe.
+describe("VistaAdministrativaFichas -- botón atrás: confirmación 'Liberar ficha' como nivel", () => {
+  beforeEach(() => {
+    __resetParaTests();
+    history.pushState(null, "", location.href);
+  });
+  afterEach(async () => {
+    const antes = __popstatesPendientesParaTests();
+    cleanup();
+    await Promise.resolve();
+    const pendientes = __popstatesPendientesParaTests() - antes;
+    if (pendientes > 0) await esperarPopstatesAcotado(pendientes, 300);
+  });
+
+  function esperarPopstates(n = 1) {
+    return new Promise((resolve) => {
+      let c = 0;
+      function h() { c++; if (c >= n) { window.removeEventListener("popstate", h); resolve(); } }
+      window.addEventListener("popstate", h);
+    });
+  }
+  function esperarPopstatesAcotado(n, msMax) {
+    return new Promise((resolve) => {
+      let c = 0;
+      const timer = setTimeout(() => { window.removeEventListener("popstate", h); resolve(); }, msMax);
+      function h() { c++; if (c >= n) { clearTimeout(timer); window.removeEventListener("popstate", h); resolve(); } }
+      window.addEventListener("popstate", h);
+    });
+  }
+
+  test("abrir 'Liberar' y un atrás cierra la confirmación, igual que 'Cancelar' visible", async () => {
+    const user = userEvent.setup();
+    EMISIONES = [emisionBase()];
+    render(<VistaAdministrativaFichas usuario={USUARIO_ADMINISTRATIVA} onToast={vi.fn()} />);
+    await user.click(await screen.findByRole("button", { name: "Liberar" }));
+    await screen.findByText("Motivo (obligatorio)", { selector: "label" });
+
+    const esperar = esperarPopstates(1);
+    history.back();
+    await esperar;
+
+    expect(screen.queryByText("Motivo (obligatorio)", { selector: "label" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Liberar" })).toBeTruthy(); // vuelve a su estado de siempre
+  });
+
+  test("con enviandoLiberar=true (liberarEmisionStandalone en vuelo) un atrás no cierra la confirmación", async () => {
+    let resolverLiberar;
+    liberarEmisionStandalone.mockImplementation(() => new Promise((r) => { resolverLiberar = r; }));
+    const user = userEvent.setup();
+    EMISIONES = [emisionBase()];
+    render(<VistaAdministrativaFichas usuario={USUARIO_ADMINISTRATIVA} onToast={vi.fn()} />);
+    await user.click(await screen.findByRole("button", { name: "Liberar" }));
+    const motivoInput = screen.getByText("Motivo (obligatorio)", { selector: "label" }).nextElementSibling;
+    await user.type(motivoInput, "Vencida");
+    await user.click(screen.getByRole("button", { name: "Confirmar" }));
+    await screen.findByText("Liberando...");
+    expect(screen.getByRole("button", { name: "Cancelar" }).disabled).toBe(true); // enviandoLiberar=true
+
+    const esperar = esperarPopstates(2); // atrás real + go(1) de restauración
+    history.back();
+    await esperar;
+
+    // Sigue abierta, con el envío todavía en vuelo.
+    expect(screen.getByText("Liberando...")).toBeTruthy();
+
+    await act(async () => { resolverLiberar(); await Promise.resolve(); });
   });
 });
