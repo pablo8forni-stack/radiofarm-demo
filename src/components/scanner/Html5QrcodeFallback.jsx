@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Modal } from "../ui/Modal.jsx";
 import { Btn } from "../ui/Btn.jsx";
-import { registrarLog, registrarImagen } from "../../helpers/debugLog.js";
+import { registrarLog } from "../../helpers/debugLog.js";
 import { avisarEscaneoExitoso } from "../../helpers/feedbackEscaneo.js";
 
 const ELEMENT_ID = "radiofarm-html5-qrcode-region";
@@ -138,18 +138,17 @@ export function Html5QrcodeFallback({ onResult, onClose }) {
             canvasGuardado.getContext("2d").drawImage(canvasCompleto, 0, 0, canvasGuardado.width, canvasGuardado.height);
             const dataUrl = canvasGuardado.toDataURL("image/jpeg", 0.6);
 
-            // Se registran en este orden (completo primero, recorte
-            // después) a propósito -- así en el visor aparece la vista
-            // general primero y el detalle agrandado justo al lado, no al
-            // revés.
-            const resultado = registrarImagen(dataUrl, etiqueta);
-            // Confirma el DATO en sí (no sólo que se llamó a la función)
-            // -- si esto no aparece en el log, algo falló guardando, no
-            // sólo mostrando.
-            registrarLog(`[QR] frame completo capturado -- ${etiqueta} -- guardado en el buffer: ${resultado.ok} (${resultado.bytes} bytes, ${resultado.totalEnBuffer} imágenes en el buffer)`);
+            // Privacidad (19/12, hallazgo real): esto guardaba las 2
+            // imágenes en localStorage vía registrarImagen -- sin ningún
+            // control de acceso por rol ni purga automática, quedaban ahí
+            // indefinidamente. Se deja el cálculo de dataUrl/dataUrlRecorte
+            // arriba intacto (sólo se loguea el tamaño que HABRÍA tenido,
+            // nunca el contenido) para que reactivar el diagnóstico visual
+            // alguna vez sea sólo volver a llamar a registrarImagen acá
+            // -- ver debugLog.js, que mantiene esa función sin uso.
+            registrarLog(`[QR] frame completo capturado -- ${etiqueta} -- NO se persiste (privacidad, sería de ${dataUrl.length} bytes)`);
             if (dataUrlRecorte) {
-              const resultadoRecorte = registrarImagen(dataUrlRecorte, etiquetaRecorte);
-              registrarLog(`[QR] recorte agrandado capturado -- ${etiquetaRecorte} -- guardado en el buffer: ${resultadoRecorte.ok} (${resultadoRecorte.bytes} bytes, ${resultadoRecorte.totalEnBuffer} imágenes en el buffer)`);
+              registrarLog(`[QR] recorte agrandado capturado -- ${etiquetaRecorte} -- NO se persiste (privacidad, sería de ${dataUrlRecorte.length} bytes)`);
             }
           } catch (e) {
             registrarLog(`[QR] capturarFrame() falló: ${e.name || "Error"} -- ${e.message || e}`);
@@ -178,7 +177,12 @@ export function Html5QrcodeFallback({ onResult, onClose }) {
           (decodedText) => {
             if (yaResolvioRef.current) return;
             yaResolvioRef.current = true;
-            registrarLog(`[QR] decode exitoso: "${decodedText.slice(0, 60)}"`);
+            // Privacidad (19/12, hallazgo real): antes logueaba los
+            // primeros 60 caracteres REALES del QR (nombre/DNI del
+            // paciente en texto plano, en un buffer sin purga). Ahora sólo
+            // conteos -- suficiente para diagnosticar formato/largo
+            // inesperado, nunca el contenido.
+            registrarLog(`[QR] decode exitoso: ${decodedText.split("|").length} campos, ${decodedText.length} caracteres`);
             avisarEscaneoExitoso();
             detenerYLuego(() => onResult(decodedText));
           },

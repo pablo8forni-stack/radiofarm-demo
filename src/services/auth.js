@@ -16,6 +16,7 @@ import {
   serverTimestamp,
 } from "firebase/firestore";
 import { auth, db, googleProvider } from "../firebase.js";
+import { limpiarLogs, limpiarImagenes } from "../helpers/debugLog.js";
 
 const rolesCol = collection(db, "roles");
 const rolRef = (email) => doc(rolesCol, email.trim().toLowerCase());
@@ -27,7 +28,14 @@ export function signInWithGoogle() {
   return signInWithPopup(auth, googleProvider);
 }
 
+// Logout explícito (los 3 call sites están en App.jsx: botón del header y
+// las 2 pantallas de "sin acceso"/"sede no habilitada") -- punto único
+// para limpiar los logs/imágenes de diagnóstico del dispositivo, ya que
+// pueden quedar asociados a la sesión que se está cerrando. NO se toca
+// nada del arranque "sin sesión" -- sólo acá, en el logout real.
 export function signOutUser() {
+  limpiarLogs();
+  limpiarImagenes();
   return signOut(auth);
 }
 

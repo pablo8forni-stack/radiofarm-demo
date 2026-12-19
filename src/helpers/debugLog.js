@@ -113,3 +113,24 @@ export function obtenerImagenes() {
 export function limpiarImagenes() {
   localStorage.removeItem(KEY_IMAGENES);
 }
+
+// Purga única e idempotente (19/12, hallazgo de privacidad real): antes de
+// este cambio, radiofarm_debug_logs y radiofarm_debug_imagenes no tenían
+// NINGUNA purga (ni logout, ni PIN, ni reload) -- un dispositivo que vino
+// usando el fallback de iOS/Safari puede tener acumulado texto/imágenes de
+// escaneos reales de versiones anteriores. Se borran una sola vez por
+// dispositivo/navegador -- la marca de control evita repetirlo en cada
+// carga (si se repitiera, borraría también los logs nuevos y legítimos del
+// uso normal del día a día).
+const KEY_PURGADO = "radiofarm_debug_purgado_v1";
+
+export function purgarDebugUnaVez() {
+  try {
+    if (localStorage.getItem(KEY_PURGADO)) return;
+    limpiarLogs();
+    limpiarImagenes();
+    localStorage.setItem(KEY_PURGADO, "1");
+  } catch {
+    // Sin localStorage disponible -- nada que purgar ni marcar.
+  }
+}
